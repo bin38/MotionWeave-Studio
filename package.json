@@ -1,0 +1,23 @@
+{
+  "name": "motionweave-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local motion editor with project-scoped chat and isolated declarative skills.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/start.mjs",
+    "test": "node --test test/*.test.mjs",
+    "demo:build": "node scripts/make-demo.mjs",
+    "browser:install": "node scripts/install-browser.mjs",
+    "link:native": "node scripts/link-native.mjs",
+    "native:build": "node scripts/build-native.mjs"
+  },
+  "dependencies": {
+    "openfilm": "0.5.2",
+    "gsap": "3.15.0"
+  }
+}

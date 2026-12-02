@@ -1,0 +1,9 @@
+[submodule "upstream/Editroom"]
+	path = upstream/Editroom
+	url = https://github.com/bin38/Editroom-zh-Hans.git
+[submodule "upstream/OpenMotion"]
+	path = upstream/OpenMotion
+	url = https://github.com/nexu-io/openmotion.git
+[submodule "upstream/OpenFilm"]
+	path = upstream/OpenFilm
+	url = https://github.com/openfilm/openfilm.git

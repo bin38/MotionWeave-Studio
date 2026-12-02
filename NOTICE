@@ -1,0 +1,18 @@
+MotionWeave Studio
+Copyright 2026 MotionWeave Studio contributors
+
+The application, original demo program and sample motion are distributed under
+the Apache License, Version 2.0. The independent upstream projects are pinned
+as Git submodules and retain their original licenses and attribution:
+
+- Editroom (Wonder Assembly LLC), including the bin38 Simplified Chinese fork:
+  MIT. See upstream/Editroom/LICENSE. The optional macOS command-line renderer
+  incorporates pinned Editroom media/composition/export sources at build time.
+- OpenFilm contributors: MIT. See upstream/OpenFilm/LICENSE and TRADEMARK.md.
+- OpenMotion / OpenDesign contributors: Apache-2.0. See upstream/OpenMotion/LICENSE.
+  Third-party catalog templates, fonts and media have their own terms.
+
+GSAP, FFmpeg, Chromium, Node packages and other dependencies are licensed by
+their respective authors. OpenMotion project exports include the GSAP runtime
+and its notice. Project and product names are used for attribution and
+interoperability. This is an independent project.

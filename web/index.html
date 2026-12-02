@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#141619" />
+    <title>MotionWeave Studio</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="app-bar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span
+        ><span>MotionWeave <em>Studio</em></span>
+      </div>
+      <div class="project-controls">
+        <label class="sr-only" for="projects">当前工程</label>
+        <select id="projects" aria-label="切换工程"></select>
+        <button type="button" id="new-project" class="icon-button" title="新建工程" aria-label="新建工程">
+          ＋
+        </button>
+        <button
+          type="button"
+          id="restore-project"
+          class="icon-button"
+          title="从工程 ZIP 恢复"
+          aria-label="恢复工程"
+        >
+          ⇲</button
+        ><input class="sr-only" type="file" accept=".zip,application/zip" id="restore-input" tabindex="-1" />
+      </div>
+      <div class="app-actions">
+        <span id="save-status" role="status" class="saved">正在打开</span>
+        <button id="undo" type="button" class="quiet" title="撤销最近的编辑 (⌘/Ctrl+Z)" disabled>
+          ↶ <span>撤销</span>
+        </button>
+        <button id="redo" type="button" class="quiet" title="重做 (⌘/Ctrl+Shift+Z)" aria-label="重做" disabled>
+          ↷
+        </button>
+        <button id="export-open" type="button" class="primary">导出 <span aria-hidden="true">↗</span></button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="source-panel panel" aria-label="素材与片段属性">
+        <div class="panel-tabs" role="tablist" aria-label="编辑工具">
+          <button id="tab-assets" role="tab" aria-selected="true" aria-controls="assets-panel" type="button">
+            素材库
+          </button>
+          <button
+            id="tab-inspector"
+            role="tab"
+            aria-selected="false"
+            aria-controls="inspector-panel"
+            type="button"
+          >
+            片段属性
+          </button>
+        </div>
+        <section id="assets-panel" role="tabpanel" aria-labelledby="tab-assets" class="pane-body">
+          <div class="section-line">
+            <h2>工程素材</h2>
+            <span id="asset-count">0</span>
+          </div>
+          <button id="upload" type="button" class="upload-area">
+            <span aria-hidden="true">⇧</span>导入素材<small>视频、音频或图片</small>
+          </button>
+          <input
+            id="file-input"
+            class="sr-only"
+            type="file"
+            accept="video/*,audio/*,image/*"
+            multiple
+            tabindex="-1"
+          />
+          <input id="replace-input" class="sr-only" type="file" tabindex="-1" />
+          <ul id="asset-list" class="asset-list"></ul>
+          <div class="section-line"><h2>添加片段</h2></div>
+          <div class="insert-buttons">
+            <button id="add-title" type="button"><b aria-hidden="true">T</b>标题<span>＋</span></button>
+            <button id="add-motion" type="button"><b aria-hidden="true">✣</b>弹字动效<span>＋</span></button>
+          </div>
+        </section>
+        <section id="inspector-panel" role="tabpanel" aria-labelledby="tab-inspector" class="pane-body" hidden>
+          <p id="inspector-empty" class="empty-note">选择时间轴上的片段，即可编辑属性。</p>
+          <form id="inspector" hidden>
+            <div class="section-line">
+              <h2 id="clip-heading">片段属性</h2>
+              <span id="clip-track"></span>
+            </div>
+            <label id="text-field">文字<textarea id="clip-text" rows="2" maxlength="2000"></textarea></label>
+            <div class="fields">
+              <label>开始帧<input type="number" id="clip-start" min="0" step="1" required /></label>
+              <label>时长（帧）<input type="number" id="clip-duration" min="1" step="1" required /></label>
+            </div>
+            <label>轨道<select id="clip-layer"></select></label>
+            <label id="source-in-field" hidden
+              >源入点（帧）<input type="number" id="source-in" min="0" step="1"
+            /></label>
+            <div id="captions-tools" hidden>
+              <button type="button" id="import-captions">导入逐字字幕时间表</button>
+              <input
+                id="captions-input"
+                type="file"
+                class="sr-only"
+                accept=".json,application/json"
+                tabindex="-1"
+              />
+            </div>
+            <p id="anchor-note" class="hint" hidden></p>
+            <div id="style-fields">
+              <div class="fields">
+                <label>字号（px）<input type="number" id="clip-size" min="6" max="512" step="1" /></label>
+                <label>文字颜色<input type="color" id="clip-color" /></label>
+              </div>
+              <div class="fields">
+                <label>水平位置（%）<input type="number" id="clip-x" min="0" max="100" step="0.1" /></label>
+                <label>垂直位置（%）<input type="number" id="clip-y" min="0" max="100" step="0.1" /></label>
+              </div>
+              <label
+                >入场动效<select id="clip-effect">
+                  <option value="none">无</option>
+                  <option value="pop">弹入</option>
+                </select></label
+              >
+              <div id="pop-fields" hidden>
+                <div class="fields">
+                  <label>起始比例（%）<input type="number" id="pop-from" min="10" max="400" step="0.1" /></label>
+                  <label>峰值（%）<input type="number" id="pop-peak" min="10" max="400" step="0.1" /></label>
+                </div>
+                <div class="fields">
+                  <label>峰值帧<input type="number" id="pop-frame" min="1" step="1" /></label>
+                  <label>回落帧<input type="number" id="pop-settle" min="2" step="1" /></label>
+                </div>
+              </div>
+            </div>
+            <button type="submit" class="solid">应用修改</button>
+            <button id="delete-clip" type="button" class="danger subtle">移除片段</button>
+          </form>
+        </section>
+      </aside>
+
+      <section class="monitor panel" aria-label="节目预览">
+        <div class="panel-heading">
+          <h1>预览</h1>
+          <span id="format">—</span>
+        </div>
+        <div id="viewer" class="viewer">
+          <div id="stage"><div id="scene"></div></div>
+        </div>
+        <div class="transport">
+          <div id="current-time">00:00:00:00</div>
+          <div class="playback-buttons">
+            <button id="prev-frame" type="button" title="上一帧 (←)" aria-label="上一帧">‹</button>
+            <button id="play" type="button" aria-label="播放" title="播放或暂停（空格）">
+              <span class="play-glyph" aria-hidden="true"></span>
+            </button>
+            <button id="next-frame" type="button" title="下一帧 (→)" aria-label="下一帧">›</button>
+          </div>
+          <div class="preview-actions">
+            <button id="mute" type="button" title="切换预览声音" aria-pressed="false">有声</button>
+            <button id="fullscreen" type="button" title="放大预览" aria-label="放大预览">⛶</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="timeline panel" aria-label="多轨时间轴">
+        <div class="panel-heading">
+          <h2>时间轴</h2>
+          <span id="timeline-info"></span>
+          <div class="zoom">
+            <button id="zoom-out" type="button" title="缩小时间轴" aria-label="缩小时间轴">−</button
+            ><span id="zoom-level">1×</span
+            ><button id="zoom-in" type="button" title="放大时间轴" aria-label="放大时间轴">＋</button>
+          </div>
+        </div>
+        <div id="lanes-scroll"><div class="lane-grid" id="lane-grid"></div></div>
+        <div class="timeline-foot"><span id="selection-label">未选择片段</span><span id="total-time"></span></div>
+      </section>
+
+      <aside class="assistant panel" aria-label="工程对话">
+        <div class="panel-tabs" role="tablist" aria-label="助手">
+          <button id="tab-chat" type="button" role="tab" aria-selected="true" aria-controls="chat-panel">
+            工程对话
+          </button>
+          <button id="tab-skills" type="button" role="tab" aria-selected="false" aria-controls="skills-panel">
+            Skills <span id="skill-count">0</span></button
+          ><span id="chat-mode" class="chat-mode"></span>
+        </div>
+        <section id="chat-panel" aria-labelledby="tab-chat" role="tabpanel">
+          <div id="messages" role="log" aria-live="polite"></div>
+          <div class="chat-compose">
+            <div id="chat-context"></div>
+            <form id="chat-form">
+              <label class="sr-only" for="chat-input">输入剪辑指令</label>
+              <textarea
+                id="chat-input"
+                rows="2"
+                maxlength="4000"
+                placeholder="描述你想怎么剪…"
+                required
+              ></textarea>
+              <div class="composer-foot">
+                <span>Enter 发送</span
+                ><button id="send" type="submit" class="send" title="发送" aria-label="发送">↑</button>
+              </div>
+            </form>
+          </div>
+        </section>
+        <section id="skills-panel" aria-labelledby="tab-skills" role="tabpanel" class="pane-body" hidden>
+          <div class="section-line"><h2>当前工程的 Skills</h2></div>
+          <p class="hint">JSON 定义编辑动作，Markdown 提供模型指令。导入后可为当前工程启用。</p>
+          <button id="import-skill" type="button">导入项目技能</button
+          ><input
+            id="skill-input"
+            class="sr-only"
+            type="file"
+            accept=".json,.md,application/json,text/markdown"
+            tabindex="-1"
+          />
+          <div id="skill-list"></div>
+        </section>
+      </aside>
+    </main>
+
+    <div id="notice" role="alert" hidden></div>
+    <dialog id="create-dialog">
+      <form id="create-form">
+        <div class="dialog-head">
+          <h2>新建工程</h2>
+          <button type="button" data-close="create-dialog" aria-label="关闭">×</button>
+        </div>
+        <label
+          >工程名称<input id="project-name" required maxlength="80" autocomplete="off" placeholder="输入名称"
+        /></label>
+        <button class="primary" type="submit">创建工程</button>
+      </form>
+    </dialog>
+    <dialog id="export-dialog">
+      <form id="export-form">
+        <div class="dialog-head">
+          <h2>导出工程</h2>
+          <button type="button" data-close="export-dialog" aria-label="关闭">×</button>
+        </div>
+        <label
+          >输出格式<select id="export-format">
+            <option value="mp4">MP4 视频 · OpenFilm</option>
+            <option id="native-render-option" value="mp4-native" disabled>
+              MP4 视频 · Mac 原生（需要在 macOS 本地构建）
+            </option>
+            <option id="hyperframes-option" value="mp4-hyperframes" disabled>
+              MP4 视频 · HyperFrames（未配置）
+            </option>
+            <option value="openfilm">OpenFilm 工程</option>
+            <option value="openmotion">OpenMotion / HyperFrames 工程</option>
+            <option value="editroom">Editroom 工程</option>
+          </select></label
+        >
+        <p id="export-summary"></p>
+        <button id="open-editroom" type="button" hidden>在本机 Editroom 中打开 ↗</button>
+        <div id="export-result" aria-live="polite"></div>
+        <button id="export-submit" class="primary" type="submit">开始导出</button>
+      </form>
+    </dialog>
+  </body>
+</html>
