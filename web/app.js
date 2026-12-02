@@ -1,4 +1,5 @@
 import { Preview, projectFrames, timecode, localURL } from './preview.js';
+import { AssistantPanel } from './assistant.js';
 import { Timeline, clipLabel } from './timeline.js';
 
 const $ = (id) => document.getElementById(id);
@@ -88,6 +89,21 @@ const preview = new Preview({
   onError: (message) => notify(message, true),
 });
 
+const assistant = new AssistantPanel({
+  getProject: () => project,
+  selectedClip,
+  getFrame: () => preview.frame,
+  isBusy: () => busy,
+  setBusy,
+  request,
+  post,
+  notify,
+  showProject,
+  switchTab: (view) => tab('assistant', view),
+  selectClip,
+  pause: () => preview.pause(),
+});
+
 function setBusy(on, message = '正在保存') {
   busy = on;
   document.body.setAttribute('aria-busy', String(on));
@@ -96,7 +112,6 @@ function setBusy(on, message = '正在保存') {
     'projects',
     'new-project',
     'restore-project',
-    'send',
     'export-submit',
     'open-editroom',
     'upload',
@@ -111,10 +126,11 @@ function setBusy(on, message = '正在保存') {
   $('redo').disabled = on || !project?.canRedo;
   for (const el of document.querySelectorAll('#skill-list input,#inspector button,#asset-list button'))
     el.disabled = on;
+  assistant.updateControls();
 }
 
 function tab(group, name) {
-  const members = group === 'tools' ? ['assets', 'inspector'] : ['chat', 'skills'];
+  const members = group === 'tools' ? ['assets', 'inspector'] : ['chat', 'references', 'skills'];
   for (const member of members) {
     $('tab-' + member).setAttribute('aria-selected', String(member === name));
     $(member + '-panel').hidden = member !== name;
@@ -122,14 +138,15 @@ function tab(group, name) {
 }
 for (const [group, names] of [
   ['tools', ['assets', 'inspector']],
-  ['assistant', ['chat', 'skills']],
+  ['assistant', ['chat', 'references', 'skills']],
 ]) {
   for (const name of names) {
     $('tab-' + name).onclick = () => tab(group, name);
     $('tab-' + name).onkeydown = (e) => {
       if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
       e.preventDefault();
-      const other = names.find((x) => x !== name);
+      const other =
+        names[(names.indexOf(name) + (e.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length];
       tab(group, other);
       $('tab-' + other).focus();
     };
@@ -157,8 +174,7 @@ function selectClip(id, seek = true) {
   tab('tools', 'inspector');
   refreshTimeline();
   renderInspector();
-  renderContext();
-  if (!project.messages?.length) renderChat();
+  assistant.selectionChanged();
 }
 
 function renderInspector() {
@@ -231,41 +247,6 @@ function renderAssets() {
   }
 }
 
-function renderContext() {
-  const clip = selectedClip();
-  $('chat-context').textContent = clip ? '已选片段 · ' + clipLabel(clip, project) : '当前工程 · ' + project.name;
-}
-
-function renderChat() {
-  const list = $('messages');
-  list.replaceChildren();
-  if (!project.messages?.length) {
-    const empty = make('div', null, 'conversation-empty');
-    empty.append(make('h3', '用对话剪辑'), make('p', '选择片段后，可直接调整文字、时长和位置。'));
-    const suggestions = ['添加标题「新的开始」'];
-    if (selectedClip()) suggestions.push('把选中片段提前 4 帧');
-    for (const command of suggestions) {
-      const button = make('button', command, 'suggestion');
-      button.type = 'button';
-      button.onclick = () => {
-        $('chat-input').value = command;
-        $('chat-input').focus();
-      };
-      empty.append(button);
-    }
-    list.append(empty);
-  } else {
-    for (const item of project.messages) {
-      const user = item.role === 'user';
-      const el = make('div', null, 'message ' + (user ? 'user' : 'assistant-message'));
-      el.append(make('b', user ? '你' : 'MotionWeave'), make('span', String(item.content)));
-      list.append(el);
-    }
-    list.scrollTop = list.scrollHeight;
-  }
-  renderContext();
-}
-
 function renderSkills() {
   const ids = project?.skillIds ?? [];
   $('skill-count').textContent = String(ids.length);
@@ -290,14 +271,14 @@ function renderSkills() {
 function showProject(next, options = {}) {
   const previous = project;
   const changed = next.id !== previous?.id;
-  const frame = changed ? (next.playhead ?? 0) : preview.frame;
+  const frame = changed ? next.playhead ?? 0 : preview.frame;
   project = next;
   if (changed) {
     selected = null;
     clearTimeout(noticeTimer);
     $('notice').hidden = true;
     $('notice').textContent = '';
-    $('chat-input').value = '';
+    assistant.changeProject(previous?.id, next.id);
     tab('tools', 'assets');
     $('export-result').replaceChildren();
   }
@@ -322,7 +303,8 @@ function showProject(next, options = {}) {
   renderAssets();
   renderInspector();
   refreshTimeline();
-  renderChat();
+  if (options.select || options.selectNew) assistant.selectionChanged();
+  assistant.render();
   renderSkills();
   setBusy(false);
   const url = new URL(location.href);
@@ -566,7 +548,9 @@ async function importFiles(files) {
   setBusy(true, '正在导入');
   try {
     for (const file of files) {
-      const path = endpoint('/assets?name=' + encodeURIComponent(file.name) + '&revision=' + project.revision);
+      const path = endpoint(
+        '/assets?name=' + encodeURIComponent(file.name) + '&revision=' + project.revision
+      );
       const next = await request(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -617,23 +601,6 @@ $('replace-input').onchange = async () => {
   }
 };
 
-$('chat-form').onsubmit = async (e) => {
-  e.preventDefault();
-  const submitted = $('chat-input').value;
-  const message = submitted.trim();
-  if (!message || busy) return;
-  preview.pause();
-  if (await update('/chat', { message, ...(selected ? { clipId: selected } : {}) }, { selectNew: true })) {
-    if ($('chat-input').value === submitted) $('chat-input').value = '';
-    $('chat-input').focus();
-  }
-};
-$('chat-input').onkeydown = (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-    e.preventDefault();
-    $('chat-form').requestSubmit();
-  }
-};
 $('import-skill').onclick = () => chooseProjectFile('skill-input');
 $('skill-input').onchange = async () => {
   const [file] = takeProjectFiles('skill-input');
@@ -766,8 +733,7 @@ async function initialize() {
     const [list, status] = await Promise.all([request('/api/projects'), request('/api/status')]);
     directories = list.projects ?? [];
     renderProjects();
-    $('chat-mode').textContent = status.mode === 'model' ? '模型对话' : '本地指令';
-    $('chat-mode').title = status.mode === 'model' ? (status.model ?? '模型对话') : '在本机解析支持的剪辑命令';
+    assistant.configure(status);
     $('open-editroom').hidden = !status.editroomAvailable;
     if (status.nativeRenderAvailable) {
       $('native-render-option').disabled = false;

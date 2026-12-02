@@ -16,6 +16,14 @@ import { receiveAsset } from './media.mjs';
 import { planChat, providerFromEnv } from './chat.mjs';
 import { exportProject } from './engines/index.mjs';
 
+import { AssistantRuns, bindReference } from './assistant/runs.mjs';
+import {
+  attachmentTypes,
+  uploadAttachment,
+  openAttachment,
+  destroyAttachment,
+} from './assistant/attachments.mjs';
+import { cliStatus } from './assistant/cli.mjs';
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const appPath = '/Applications/Editroom 简体中文.app';
@@ -75,19 +83,17 @@ async function body(req) {
     throw fail('需要 JSON 对象。');
   }
 }
-async function sendFile(req, res, file, download = false) {
+async function sendFile(req, res, file, download = false, name = path.basename(file), mime) {
   const info = await stat(file).catch(() => {
     throw fail('文件不存在。', 404);
   });
   if (!info.isFile()) throw fail('文件不存在。', 404);
   const headers = {
-    'content-type': types[path.extname(file)] || 'application/octet-stream',
+    'content-type': mime || types[path.extname(file)] || 'application/octet-stream',
     'accept-ranges': 'bytes',
     'cache-control': 'no-cache',
   };
-  if (download)
-    headers['content-disposition'] =
-      "attachment; filename*=UTF-8''" + encodeURIComponent(path.basename(file));
+  if (download) headers['content-disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(name);
   let start = 0,
     end = info.size - 1,
     code = 200;
@@ -124,6 +130,7 @@ export async function startStudio({
   port = Number(process.env.PORT || 4317),
   provider = providerFromEnv(),
   renderer = exportProject,
+  assistantPlan,
 } = {}) {
   const store = new Store(dataDir);
   await mkdir(store.root, { recursive: true, mode: 0o700 });
@@ -137,6 +144,39 @@ export async function startStudio({
     throw Error('无法独占打开工程库，请检查目录或已运行的服务。', { cause: e });
   }
   let exporting = false;
+  const openfilmBin = path.join(
+    root,
+    'node_modules',
+    '.bin',
+    process.platform === 'win32' ? 'openfilm.cmd' : 'openfilm'
+  );
+  const assistantRuns = new AssistantRuns({
+    store,
+    provider,
+    plan: assistantPlan,
+    render: async (project, format, directory, signal, resolveAsset) => {
+      if (exporting) throw fail('另一项导出正在运行。', 429);
+      exporting = true;
+      try {
+        return await renderer({
+          project,
+          format,
+          directory,
+          signal,
+          assetPath: resolveAsset || ((a) => store.assetPath(project, a)),
+          openfilmBin,
+        });
+      } finally {
+        exporting = false;
+      }
+    },
+  });
+  let assistantStatus = null;
+  const getCliStatus = () => {
+    if (!assistantStatus || Date.now() >= assistantStatus.until)
+      assistantStatus = { until: Date.now() + 20000, value: cliStatus().catch(() => []) };
+    return assistantStatus.value;
+  };
   const server = http.createServer(async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
@@ -169,6 +209,21 @@ export async function startStudio({
       if (resource === 'status' && get && parts.length === 1)
         return json(res, {
           mode: provider ? 'model' : 'local',
+          assistants: [
+            { id: 'local', label: '本机工具', available: true, detail: '离线编辑、取帧、转写和导出' },
+            ...(await getCliStatus()),
+            {
+              id: 'model',
+              label: provider?.model || '自定义模型',
+              available: Boolean(provider),
+              detail: provider ? '已配置模型服务' : '尚未配置模型服务',
+            },
+          ],
+          attachmentTypes: Object.keys(attachmentTypes),
+          attachmentLimit: Math.max(...Object.values(attachmentTypes).map((t) => t.bytes)),
+          attachmentByteLimits: Object.fromEntries(
+            Object.entries(attachmentTypes).map(([ext, t]) => [ext, t.bytes])
+          ),
           model: provider?.model || null,
           editroomAvailable: await canOpenEditroom(),
           hyperframesAvailable: await executable(
@@ -191,6 +246,74 @@ export async function startStudio({
       }
       const { project } = await store.read(id);
       if (get && parts.length === 2) return json(res, project);
+      if (action === 'assistant' && detail === 'runs') {
+        if (post && !tail.length) return json(res, assistantRuns.start(project, await body(req)), 202);
+        if (get && !tail.length) return json(res, { runs: assistantRuns.list(id) });
+        if (get && tail.length === 1) return json(res, await assistantRuns.view(id, tail[0]));
+        if (post && tail.length === 2 && tail[1] === 'cancel')
+          return json(res, assistantRuns.cancel(id, tail[0]));
+        throw fail('未知任务。', 404);
+      }
+      if ((get || method === 'HEAD') && action === 'assistant' && detail === 'files' && tail.length === 2) {
+        const [jobId, filename] = tail;
+        if (
+          !validId(jobId) ||
+          !/^[a-z0-9-]+\.(jpg|srt|mp4)$/.test(filename) ||
+          !project.messages.some((m) => m.runId === jobId && m.outputs?.some((o) => o.url === u.pathname))
+        )
+          throw fail('找不到本工程的输出。', 404);
+        return await sendFile(
+          req,
+          res,
+          path.join(store.dir(id), 'assistant-output', jobId, filename),
+          u.searchParams.has('download') || filename.endsWith('.srt')
+        );
+      }
+      if (action === 'attachments') {
+        if (post && !detail) {
+          if (!u.searchParams.has('revision')) throw fail('缺少工程版本。');
+          const revision = Number(u.searchParams.get('revision'));
+          checkRevision(project, revision);
+          const item = await uploadAttachment({ req, store, project, name: u.searchParams.get('name') });
+          try {
+            return json(
+              res,
+              await store.mutate(id, revision, (s) => ({
+                ...s.project,
+                attachments: [...(s.project.attachments || []), item],
+              })),
+              201
+            );
+          } catch (e) {
+            await destroyAttachment({ store, project, id: item.id });
+            throw e;
+          }
+        }
+        if ((get || method === 'HEAD') && tail.length === 1 && ['preview', 'file'].includes(tail[0])) {
+          const f = await openAttachment({ store, project, id: detail, preview: tail[0] === 'preview' });
+          return await sendFile(req, res, f.file, tail[0] === 'file', f.name, f.mime);
+        }
+        if (post && tail.length === 1 && tail[0] === 'remove') {
+          const b = await body(req);
+          if (assistantRuns.list(id).some((j) => ['queued', 'running'].includes(j.status)))
+            throw fail('请等待本工程的对话结束或先停止任务。', 409);
+          const next = await store.mutate(id, b.revision, (s) => {
+            const refs = s.project.attachments || [];
+            if (!refs.some((a) => a.id === detail)) throw fail('附件不属于当前项目。', 404);
+            return { ...s.project, attachments: refs.filter((a) => a.id !== detail) };
+          });
+          await destroyAttachment({ store, project, id: detail });
+          return json(res, next);
+        }
+        if (post && tail.length === 1 && tail[0] === 'materialize') {
+          const b = await body(req);
+          return json(
+            res,
+            await store.mutate(id, b.revision, (s) => bindReference(store, s.project, detail))
+          );
+        }
+        throw fail('未知附件操作。', 404);
+      }
       if (get && action === 'skills' && parts.length === 3)
         return json(res, { skills: skillCatalog(project) });
       if ((get || method === 'HEAD') && action === 'media' && parts.length === 4) {
@@ -360,7 +483,11 @@ export async function startStudio({
     }
   });
   server.requestTimeout = 30 * 60 * 1000;
-  server.on('close', () => lease.close());
+  server.on('close', () => {
+    const draining = assistantRuns.stop();
+    if (draining) draining.finally(() => lease.close());
+    else lease.close();
+  });
   await new Promise((ok, no) => {
     server.once('error', no);
     server.listen(port, '127.0.0.1', ok);

@@ -2,7 +2,7 @@
 
 一个在本机运行的中文动效剪辑工作台。右侧对话、左侧检查器和时间轴修改的是同一份工程；同一组帧时码可以交给 Editroom、OpenFilm 或 HyperFrames 渲染。内置演示工程使用本项目生成的光带素材，可以直接拖动、改字、调整弹出曲线并导出。
 
-![含素材、预览、时间轴和内置对话的真实工作台](docs/studio.png)
+![在真实工程对话中引用素材、提取画面并修改时间轴](docs/assistant.png)
 
 ## 启动
 
@@ -77,14 +77,31 @@ npm run link:native -- --project <工作台工程ID> --source "/path/to/原工�
 
 ## 对话和 Skills 隔离
 
-开箱可用的是离线中文编辑指令。需要开放式对话时，为服务进程设置与 Chat Completions 兼容的模型地址、模型名及可选密钥。云端模型会收到当前工程的必要时间轴、素材名称和最近对话。服务端校验模型返回的编辑操作，整批成功才保存；普通请求不会上传素材文件。
+### 从一条消息开始剪片
+
+把参考图、音视频、交付文稿或字幕文件拖进右侧输入框。可以直接粘贴截图或长文，用 `@` 引用已有资料、素材和时间轴片段。单条消息可选 8 份文件，先上传到工程自己的资料库，点「发送」才交给当前通道处理。消息保留引用、执行回执、可预览或下载的输出，刷新页面可以继续看正在运行的任务。
+
+例如，同时附上视频和文稿后，给 Codex CLI 发「用这个视频作背景，按文稿的时间和颜色加标题，最后导出原生 MP4」。助手可以请求真实取帧或转写结果，再决定怎么剪。工作台校验完整计划并写到当前时间轴，这一轮编辑可整体撤销。
+
+| 通道 | 怎样使用 |
+|---|---|
+| Codex CLI | 本机安装经验证的 Codex CLI 0.171+。使用有效的本机文件登录，或显式提供 `MOTIONWEAVE_CODEX_API_KEY`。可通过 `MOTIONWEAVE_CODEX_BIN` 指定可信程序的绝对路径。 |
+| Claude Code | 需要支持安全模式和禁用工具的版本，以及专用 `MOTIONWEAVE_CLAUDE_API_KEY` 或 `MOTIONWEAVE_CLAUDE_OAUTH_TOKEN`。可选 `MOTIONWEAVE_CLAUDE_BIN`。可用性由本机检测。 |
+| 自定义模型 | 设置 `MOTIONWEAVE_MODEL_URL`、`MOTIONWEAVE_MODEL` 及可选 `MOTIONWEAVE_MODEL_KEY`。地址须为兼容 Chat Completions 的 HTTPS 接口，本机也支持 HTTP。含图片的请求需要视觉模型。 |
+| 本机工具 | 离线中文编辑、媒体探测、精确取帧、字幕导入、Whisper 语音转写和成片导出。无需模型 Key。 |
+
+聊天中的 `/探测`、`/取帧 1`、`/转写` 和 `/导出 原生` 直接运行本机工具。取帧生成 JPEG；转写生成带句子时码的 SRT。接着发「把刚才的转写结果放到时间轴」，可把字幕变成可编辑片段。已附的 SRT/VTT 可以直接发「把字幕放到时间轴」。已有逐字时间表仍可逐字生成高亮；常规 Whisper 句子时码不会伪装成精确逐字对齐。
+
+支持 JPEG/PNG/WebP、MP4/MOV/WebM、WAV/MP3/M4A/FLAC/OGG、纯文本/Markdown/SRT/VTT/CSV/TSV/JSON，以及 PDF/DOCX/PPTX/XLSX。视频取带秒数的抽样帧，音频提供时长、波形和按需转写；参考输入有尺寸、时长、页数及文本预算。Office 解析需要 Python 3，macOS PDF 使用系统 PDFKit，Linux PDF 使用 Poppler。媒体读取需支持 `fd` 输入协议的 FFmpeg/ffprobe。可选的离线转写使用 `whisper-cli` 和项目私有模型：
 
 ```sh
-export MOTIONWEAVE_MODEL_URL="http://127.0.0.1:11434/v1/chat/completions"
-export MOTIONWEAVE_MODEL="你的模型名"
-# 使用云端服务时在自己的终端环境中提供 MOTIONWEAVE_MODEL_KEY
-npm start
+# macOS 若尚未安装：brew install whisper-cpp
+npm run speech:install
 ```
+
+安装脚本下载并校验 [Whisper 多语言 base Q5 模型](https://huggingface.co/ggerganov/whisper.cpp)。也可用 `MOTIONWEAVE_WHISPER_MODEL` 指定已安装的 ggml 模型，用 `MOTIONWEAVE_WHISPER_BIN` 指定程序路径。
+
+**数据边界。** 本地运行 CLI 表示由本机进程连接你的账号；推理可能发生在对应服务端。所选通道会收到当前工程必要的编辑上下文、聊天记录、选定的文稿摘录和抽样画面。显式引用的附件先保存在本机；`/取帧`、`/转写` 等本机命令不调用云模型。CLI 使用隔离会话、无外部 MCP/可执行工具；模型提出的取帧、转写、渲染与时间轴操作由工作台按工程验证和执行。资料架不将上传的 Markdown 注册为技能。
 
 每个工程独立保存技能定义、启用清单和聊天记录。新工程的技能默认关闭。支持两种显式导入方式：
 
@@ -99,6 +116,8 @@ npm start
 
 ```sh
 npm test
+# 可选：安装工作台浏览器后做真实聊天交互测试
+npm run check:composer
 ```
 
 测试覆盖时间轴、撤销、并发写入、模型协议、项目技能、媒体替换、三类工程交换和渲染器隔离。本地已安装原生 helper 时会运行实际原生导出测试。媒体解码和字体栅格化会随平台与编码器变化，不同后端的像素、字形和体积可能略有差异。

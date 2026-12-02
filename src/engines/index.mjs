@@ -1,3 +1,4 @@
+import { runRender } from '../assistant/process.mjs';
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -79,7 +80,7 @@ async function renderCommand(format, openfilmBin) {
   return { bin, name, native, hyperframes };
 }
 
-async function render(project, directory, content, { bin, name, native, hyperframes }) {
+async function render(project, directory, content, { bin, name, native, hyperframes }, signal) {
   const home = await mkdtemp(join(tmpdir(), 'motionweave-render-'));
   try {
     const env = privateEnvironment(home);
@@ -115,7 +116,7 @@ async function render(project, directory, content, { bin, name, native, hyperfra
       await writeFile(join(content, '.openfilm','opened'), '');
       args = ['render', '--fps', String(project.fps), '--out', file];
     }
-    await run(bin, args, { cwd: content, env, timeout: 30 * 60_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    await runRender(bin, args, { cwd: content, env, signal, timeout: 30 * 60_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
     if (!(await stat(file)).size) throw new Error('渲染器返回空文件');
     return { file, filename };
   } catch (err) {
@@ -129,7 +130,8 @@ async function render(project, directory, content, { bin, name, native, hyperfra
   }
 }
 
-export async function exportProject({ project, format, directory, assetPath, openfilmBin }) {
+export async function exportProject({ project, format, directory, assetPath, openfilmBin, signal }) {
+  signal?.throwIfAborted();
   if (!formats.has(format)) throw new Error('不支持这种导出格式');
   if (![project.width, project.height, project.fps].every(n => Number.isSafeInteger(n) && n > 0) ||
       project.clips.some(c => !Number.isSafeInteger(c.start) || c.start < 0 ||
@@ -140,13 +142,13 @@ export async function exportProject({ project, format, directory, assetPath, ope
   const content = join(directory, 'content');
   await mkdir(content);
   try {
-    return await buildExport({project,format,directory,content,assetPath,openfilmBin});
+    return await buildExport({project,format,directory,content,assetPath,openfilmBin,signal});
   } finally {
     await rm(content, { recursive: true, force: true });
   }
 }
 
-async function buildExport({project, format, directory, content, assetPath, openfilmBin}) {
+async function buildExport({project, format, directory, content, assetPath, openfilmBin,signal}) {
   const hyperframes = format === 'openmotion' || format === 'mp4-hyperframes';
   const native = format === 'editroom' || format === 'mp4-native';
   const command = format.startsWith('mp4') ? await renderCommand(format, openfilmBin) : null;
@@ -154,7 +156,8 @@ async function buildExport({project, format, directory, content, assetPath, open
   if (native) await writeEditroom(project, content, media);
   else if (hyperframes) await writeOpenMotion(project, content, media);
   else await writeOpenFilm(project, content, media);
-  if (command) return render(project, directory, content, command);
+  signal?.throwIfAborted();
+  if (command) return render(project, directory, content, command,signal);
   const interchange = {
     schemaVersion:1, name:project.name, width:project.width, height:project.height, fps:project.fps,
     clips:project.clips.map(clip => {

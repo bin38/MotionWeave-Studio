@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -37,7 +37,14 @@
         <button id="undo" type="button" class="quiet" title="撤销最近的编辑 (⌘/Ctrl+Z)" disabled>
           ↶ <span>撤销</span>
         </button>
-        <button id="redo" type="button" class="quiet" title="重做 (⌘/Ctrl+Shift+Z)" aria-label="重做" disabled>
+        <button
+          id="redo"
+          type="button"
+          class="quiet"
+          title="重做 (⌘/Ctrl+Shift+Z)"
+          aria-label="重做"
+          disabled
+        >
           ↷
         </button>
         <button id="export-open" type="button" class="primary">导出 <span aria-hidden="true">↗</span></button>
@@ -84,7 +91,13 @@
             <button id="add-motion" type="button"><b aria-hidden="true">✣</b>弹字动效<span>＋</span></button>
           </div>
         </section>
-        <section id="inspector-panel" role="tabpanel" aria-labelledby="tab-inspector" class="pane-body" hidden>
+        <section
+          id="inspector-panel"
+          role="tabpanel"
+          aria-labelledby="tab-inspector"
+          class="pane-body"
+          hidden
+        >
           <p id="inspector-empty" class="empty-note">选择时间轴上的片段，即可编辑属性。</p>
           <form id="inspector" hidden>
             <div class="section-line">
@@ -128,7 +141,9 @@
               >
               <div id="pop-fields" hidden>
                 <div class="fields">
-                  <label>起始比例（%）<input type="number" id="pop-from" min="10" max="400" step="0.1" /></label>
+                  <label
+                    >起始比例（%）<input type="number" id="pop-from" min="10" max="400" step="0.1"
+                  /></label>
                   <label>峰值（%）<input type="number" id="pop-peak" min="10" max="400" step="0.1" /></label>
                 </div>
                 <div class="fields">
@@ -178,37 +193,128 @@
           </div>
         </div>
         <div id="lanes-scroll"><div class="lane-grid" id="lane-grid"></div></div>
-        <div class="timeline-foot"><span id="selection-label">未选择片段</span><span id="total-time"></span></div>
+        <div class="timeline-foot">
+          <span id="selection-label">未选择片段</span><span id="total-time"></span>
+        </div>
       </section>
 
       <aside class="assistant panel" aria-label="工程对话">
         <div class="panel-tabs" role="tablist" aria-label="助手">
           <button id="tab-chat" type="button" role="tab" aria-selected="true" aria-controls="chat-panel">
-            工程对话
+            创作对话
+          </button>
+          <button
+            id="tab-references"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="references-panel"
+          >
+            工程资料 <span id="reference-count">0</span>
           </button>
           <button id="tab-skills" type="button" role="tab" aria-selected="false" aria-controls="skills-panel">
-            Skills <span id="skill-count">0</span></button
-          ><span id="chat-mode" class="chat-mode"></span>
+            Skills <span id="skill-count">0</span>
+          </button>
+          <button
+            type="button"
+            id="assistant-expand"
+            class="panel-expand"
+            title="展开对话区"
+            aria-label="展开对话区"
+            aria-pressed="false"
+          >
+            ⛶
+          </button>
         </div>
         <section id="chat-panel" aria-labelledby="tab-chat" role="tabpanel">
           <div id="messages" role="log" aria-live="polite"></div>
+          <div id="chat-run" class="run-panel" aria-live="polite" hidden></div>
           <div class="chat-compose">
             <div id="chat-context"></div>
             <form id="chat-form">
-              <label class="sr-only" for="chat-input">输入剪辑指令</label>
+              <div id="chat-chips" class="reference-chips" aria-label="本条消息引用的资料"></div>
+              <label class="sr-only" for="chat-input">对话内容</label>
               <textarea
                 id="chat-input"
                 rows="2"
                 maxlength="4000"
-                placeholder="描述你想怎么剪…"
-                required
+                placeholder="描述剪辑需求，或将参考资料拖到这里…"
               ></textarea>
+              <div id="tool-menu" class="tool-menu" hidden></div>
+              <div id="mention-menu" class="tool-menu mention-menu" aria-label="引用本工程内容" hidden></div>
               <div class="composer-foot">
-                <span>Enter 发送</span
-                ><button id="send" type="submit" class="send" title="发送" aria-label="发送">↑</button>
+                <div class="composer-commands">
+                  <button
+                    id="chat-upload"
+                    class="composer-icon"
+                    type="button"
+                    title="上传附件（支持拖放、粘贴截图）"
+                    aria-label="上传对话附件"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="m8 13 6.6-6.6a3 3 0 0 1 4.3 4.2l-8 8a5 5 0 0 1-7.1-7.1l8.2-8.2M7.5 12.7l6.8-6.8"
+                      />
+                    </svg>
+                  </button>
+                  <button
+                    id="chat-library"
+                    class="composer-icon"
+                    type="button"
+                    title="引用工程里的资料或素材"
+                    aria-label="引用工程资料"
+                  >
+                    @
+                  </button>
+                  <button
+                    id="chat-tools"
+                    class="composer-icon"
+                    type="button"
+                    title="本机工具"
+                    aria-label="本机工具"
+                    aria-controls="tool-menu"
+                    aria-expanded="false"
+                  >
+                    ／
+                  </button>
+                </div>
+                <label class="sr-only" for="assistant-select">选择对话助手</label>
+                <select id="assistant-select" aria-label="选择对话助手"></select>
+                <button id="send" type="submit" class="send" title="发送（Enter）" aria-label="发送">
+                  ↑
+                </button>
               </div>
             </form>
+            <small id="assistant-detail" class="assistant-detail"></small>
+            <input id="chat-files" class="sr-only" type="file" multiple tabindex="-1" />
           </div>
+        </section>
+        <section
+          id="references-panel"
+          role="tabpanel"
+          aria-labelledby="tab-references"
+          class="pane-body"
+          hidden
+        >
+          <div class="reference-tools">
+            <button id="reference-upload" type="button">＋ 上传文件</button>
+            <button id="reference-note" type="button">新建文本</button>
+          </div>
+          <label class="sr-only" for="reference-search">搜索工程资料</label
+          ><input id="reference-search" type="search" placeholder="搜索文件名…" autocomplete="off" />
+          <details id="supported-formats">
+            <summary>支持的附件格式与上限</summary>
+            <div id="format-limits"></div>
+          </details>
+          <div id="reference-list"></div>
+          <button id="use-references" type="button" class="solid">返回对话</button>
         </section>
         <section id="skills-panel" aria-labelledby="tab-skills" role="tabpanel" class="pane-body" hidden>
           <div class="section-line"><h2>当前工程的 Skills</h2></div>
@@ -227,6 +333,24 @@
     </main>
 
     <div id="notice" role="alert" hidden></div>
+    <dialog id="note-dialog">
+      <form id="note-form">
+        <div class="dialog-head">
+          <h2>新建文本参考</h2>
+          <button type="button" data-close="note-dialog" aria-label="关闭">×</button>
+        </div>
+        <label>名称<input id="note-name" maxlength="80" value="参考文稿" required /></label>
+        <label
+          >正文<textarea
+            id="note-content"
+            rows="8"
+            required
+            placeholder="粘贴口播稿、创意简报或修改意见"
+          ></textarea>
+        </label>
+        <button type="submit" class="primary">添加到对话</button>
+      </form>
+    </dialog>
     <dialog id="create-dialog">
       <form id="create-form">
         <div class="dialog-head">
