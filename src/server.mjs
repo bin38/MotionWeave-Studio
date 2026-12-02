@@ -628,6 +628,11 @@ export async function startStudio({
           exporting = false;
         }
       }
+      if(action==='template-board'){
+        const {importTemplateBoard}=await import('./workspace/template-board.mjs');
+        const {project:proposed}=await importTemplateBoard(project,b.templateId);
+        return json(res,await store.mutate(id,b.revision,s=>{recordUndo(s);return proposed;}));
+      }
       const plan =
         action === 'chat' ? await planChat(project, b.message, b.clipId, provider, b.playheadFrame) : null;
       const updated = await store.mutate(

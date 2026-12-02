@@ -258,10 +258,7 @@ async function processSimple({ source, asset, clip, info, fps, dir, op, p, signa
   if (['reverse', 'speed', 'speedRamp'].includes(op) && isImage) throw fail('静态图片无需变速或倒放');
   if (op === 'speedRamp') return speedRamp({ source, asset, clip, info, fps, dir, p, signal });
   if (op === 'speed') {
-    const rate = number(p.rate, 0.25, 4, '播放速率');
-    frames = Math.max(1, Math.round(clip.duration / rate));
-    vf.push('setpts=PTS/' + rate);
-    af.push(...tempo(rate));
+    return fixedSpeed({ source, asset, clip, info, fps, dir, p, signal });
   } else if (op === 'reverse') {
     // Reverse large assets in bounded chunks instead of buffering the entire clip.
     return reverseMedia({ source, asset, clip, info, fps, dir, signal });
@@ -402,6 +399,97 @@ async function processSimple({ source, asset, clip, info, fps, dir, op, p, signa
   const file = outputFile(dir, kind);
   await command('ffmpeg', [...args, '-y', file], { dir, files: [source], signal });
   return { file, frames, kind };
+}
+
+// FFmpeg 8.0.1 can deadlock on a shared MP4 demuxer when setpts/fps
+// and atempo complete at different times. Bound the source and encode each
+// stream independently, then mux the finished video and audio.
+async function fixedSpeed({ source, asset, clip, info, fps, dir, p, signal }) {
+  const rate = number(p.rate, 0.25, 4, '播放速率');
+  const frames = Math.max(1, Math.round(clip.duration / rate));
+  const trim = seconds(clip.duration, fps),
+    duration = seconds(frames, fps);
+  const start = (clip.sourceStart ?? 0) / fps;
+  const sourceArgs = [...baseArgs, '-t', trim, ...inputArgs(source, 3, start)];
+  const video = asset.kind === 'video',
+    file = outputFile(dir, asset.kind);
+  if (video) {
+    const filter = [
+      'setpts=(PTS-STARTPTS)/' + rate,
+      'fps=' + fps,
+      'tpad=stop_mode=clone:stop_duration=' + duration,
+      'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+    ].join(',');
+    await command(
+      'ffmpeg',
+      [
+        ...sourceArgs,
+        '-map',
+        '0:v:0',
+        '-an',
+        '-vf',
+        filter,
+        '-frames:v',
+        String(frames),
+        ...videoCodec,
+        '-y',
+        info.hasAudio ? 'retimed.mp4' : file,
+      ],
+      { dir, files: [source], signal }
+    );
+  }
+  if (info.hasAudio) {
+    const filter = [
+      'asetpts=PTS-STARTPTS',
+      ...tempo(rate),
+      'aresample=48000',
+      'apad=whole_dur=' + duration,
+    ].join(',');
+    await command(
+      'ffmpeg',
+      [
+        ...sourceArgs,
+        '-map',
+        '0:a:0',
+        '-vn',
+        '-af',
+        filter,
+        '-t',
+        duration,
+        '-c:a',
+        'pcm_s24le',
+        '-ar',
+        '48000',
+        '-y',
+        video ? 'retimed.wav' : file,
+      ],
+      { dir, files: [source], signal }
+    );
+  }
+  if (video && info.hasAudio)
+    await command(
+      'ffmpeg',
+      [
+        ...baseArgs,
+        '-i',
+        'retimed.mp4',
+        '-i',
+        'retimed.wav',
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0',
+        '-c:v',
+        'copy',
+        ...audioCodec,
+        '-t',
+        duration,
+        '-y',
+        file,
+      ],
+      { dir, signal }
+    );
+  return { file, frames, kind: asset.kind };
 }
 
 // Reverse complete interleaved PCM samples or packed pictures. A short audio

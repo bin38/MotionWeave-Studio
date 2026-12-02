@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { fail } from '../store.mjs';
+import { readNarrativeStages } from './template-board.mjs';
 
 const exec = promisify(execFile);
 const studio = fileURLToPath(new URL('../../', import.meta.url));
@@ -130,6 +131,13 @@ async function repositoryCatalog() {
             throw fail('模板目录条目标识不一致。');
           const entry = { ...record.entry, ...record.locales?.['zh-CN'] },
             o = entry.original || {};
+          const narrative = await data(root, catalog + id + '/source/timeline.json').then(
+            readNarrativeStages,
+            (error) => {
+              if (error.code === 'ENOENT') return null;
+              throw error;
+            }
+          );
           let canApply = false;
           if (entry.files?.some((f) => f.path === 'index.html')) {
             try {
@@ -145,6 +153,7 @@ async function repositoryCatalog() {
             description: o.summary || o.category || '',
             category: canApply ? 'editable' : 'reference',
             collection: 'catalog',
+            narrative,
             sourceUrl: source(o.sourceUrl),
             canApply,
             reason: canApply ? undefined : '随库参考材料；此版本缺少可直接复制的原生工程入口。',
@@ -215,14 +224,27 @@ export async function listTemplates({ query = '', category, offset = 0, limit = 
           .toLowerCase()
           .includes(search))
   );
-  const items = filtered.slice(offset, offset + limit);
+  const items = filtered.slice(offset, offset + limit).map(({ narrative, ...item }) => ({
+    ...item,
+    canStoryboard: Boolean(narrative?.length),
+    stageCount: narrative?.length || 0,
+  }));
   return {
     items,
     total: filtered.length,
     nextOffset: offset + items.length < filtered.length ? offset + items.length : null,
     catalogTotal: all.length,
+    storyboardTotal: all.filter((e) => e.narrative?.length).length,
     stats: Object.fromEntries(categories.map((k) => [k, all.filter((e) => e.category === k).length])),
   };
+}
+export async function storyboardTemplate(id) {
+  if (typeof id !== 'string' || !validId.test(id)) throw fail('请选择有效的参考条目。');
+  const entry = (await entries()).find((row) => row.id === id);
+  if (!entry) throw fail('参考条目不存在。', 404);
+  if (!entry.narrative?.length) throw fail('此参考没有可校验的完整阶段时码。', 422);
+  const { narrative, ...item } = entry;
+  return { item, stages: narrative };
 }
 async function verifyMaterialized(stage) {
   let count = 0;

@@ -240,6 +240,42 @@ export class NativePanel {
                 $('template-status').textContent = $('notice').textContent || '模板尚未创建。';
             })
           );
+        if (item.canStoryboard) {
+          const usePacing = action('取分镜节奏', async () => {
+            if (this.api.isBusy() || !this.current(p.id)) return;
+            const previous = this.api.getProject();
+            const existing = new Set((previous.board?.cards || []).map((card) => card.id));
+            $('template-status').textContent = '正在将阶段时长和说明导入分镜画布…';
+            await this.work(p.id, '正在导入分镜节奏', async () => {
+              const next = await this.api.post(
+                '/api/projects/' + encodeURIComponent(p.id) + '/template-board',
+                {
+                  revision: previous.revision,
+                  templateId: item.id,
+                }
+              );
+              if (!this.current(p.id) || next.id !== p.id) return;
+              $('template-dialog').close();
+              this.api.setProject(next);
+              $('board-open').click();
+              const added = next.board?.cards?.find((card) => !existing.has(card.id));
+              const tile =
+                added && $('board-surface').querySelector('[data-card-id="' + CSS.escape(added.id) + '"]');
+              if (tile) {
+                tile.click();
+                $('board-surface')
+                  .querySelector('[aria-pressed="true"]')
+                  ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+              }
+              this.api.notify('阶段说明和推测时长已加入分镜画布。');
+            });
+            if ($('template-dialog').open)
+              $('template-status').textContent = $('notice').textContent || '分镜导入未完成。';
+          });
+          usePacing.title =
+            '将' + (item.stageCount ? item.stageCount + '个' : '') + '阶段的说明与推测时长加入分镜画布';
+          controls.append(usePacing);
+        }
         if (item.sourceUrl) {
           let url;
           try {
