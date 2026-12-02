@@ -64,6 +64,27 @@ try {
     await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 });
     await page.mouse.up();
   }
+  await clip(original.id).waitFor({ state: 'visible' });
+  await button('commands-open').waitFor({ state: 'visible' });
+  await page.waitForFunction(() => !document.querySelector('#commands-open').disabled);
+  await page.keyboard.press('Control+k');
+  await button('command-query').fill('示波');
+  assert.ok(await page.getByRole('option', { name: /查看当前帧示波器/ }).isDisabled());
+  assert.match(await button('command-results').textContent(), /选择/);
+  await page.keyboard.press('Escape');
+  await clip(original.id).click();
+  await page.keyboard.press('Control+k');
+  await button('command-query').fill('示波');
+  await page.keyboard.press('Enter');
+  assert.ok(await button('process-dialog').evaluate((d) => d.open));
+  assert.ok(await button('analysis-tools').evaluate((d) => d.open));
+  assert.ok(await button('analyze-scopes').evaluate((b) => document.activeElement === b));
+  await page.locator('[data-close="process-dialog"]').click();
+  await button('commands-open').click();
+  await button('command-query').fill('导出音频');
+  await page.keyboard.press('Enter');
+  assert.equal(await button('export-format').inputValue(), 'wav');
+  await page.locator('[data-close="export-dialog"]').click();
   await clip(original.id).click();
   await seek(24);
   await change(() => button('cut-split').click());
@@ -273,13 +294,24 @@ try {
     await page.locator('.wb-card').first().waitFor({ state: 'visible' });
     console.log('真实模板源已经搜索并派生为项目私有工作区');
   }
-  await page.setViewportSize({ width: 390, height: 844 });
-  const mobile = await page.evaluate(() => ({
-    width:innerWidth,scrollWidth:document.documentElement.scrollWidth,
-    overflow:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1 && e.getBoundingClientRect().width>0)
-      .slice(0,24).map(e=>[e.tagName,e.id||e.className,Math.round(e.getBoundingClientRect().right)])
-  }));
-  assert.ok(mobile.scrollWidth<=mobile.width+1,JSON.stringify(mobile));
+  for (const width of [320, 375, 390, 600, 760]) {
+    await page.setViewportSize({ width, height: 844 });
+    const mobile = await page.evaluate(() => ({
+      width: innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      commands: document.querySelector('#commands-open').getBoundingClientRect().right,
+      export: document.querySelector('#export-open').getBoundingClientRect().right,
+      overflow: [...document.querySelectorAll('.app-bar *')]
+        .filter(
+          (e) => e.getBoundingClientRect().right > innerWidth + 1 && e.getBoundingClientRect().width > 0
+        )
+        .map((e) => [e.tagName, e.id || e.className, Math.round(e.getBoundingClientRect().right)]),
+    }));
+    assert.ok(
+      mobile.scrollWidth <= mobile.width + 1 && mobile.commands <= width && mobile.export <= width,
+      JSON.stringify(mobile)
+    );
+  }
   assert.deepEqual(errors, []);
   console.log(
     '浏览器验收通过：播放头分割、拖边修剪、间隙闭合、复制、波纹删除、媒体增益/画面属性、舞台拖动、横竖画布与变帧率、撤销、三种原生副本、源码打包、成片回流和移动布局。'

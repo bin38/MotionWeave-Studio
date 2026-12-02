@@ -16,7 +16,7 @@ npm run browser:install
 npm start
 ```
 
-打开终端显示的本机地址，默认是 [127.0.0.1:4317](http://127.0.0.1:4317)。首次打开会生成「编织光谱」。播放后选中第二段文字，在对话中输入「把选中片段提前 4 帧」或「把峰值改为 135%」。拖动、修剪、修改文字、撤销及重做会保存到本地。
+打开终端显示的本机地址，默认是 [127.0.0.1:4317](http://127.0.0.1:4317)。首次打开会生成「编织光谱」。按 ⌘K（Windows/Linux 为 Ctrl+K）可查找剪辑、调色、示波器、关键帧、分镜和原生工作区等入口。播放后选中第二段文字，在对话中输入「把选中片段提前 4 帧」或「把峰值改为 135%」。拖动、修剪、修改文字、撤销及重做会保存到本地。
 
 ## 做一段跟随口播的关键词动效
 
@@ -63,7 +63,7 @@ npm start
 | OpenMotion / HyperFrames | 原生 HTML 合成、GSAP 动效和素材的 ZIP，或 H.264 MP4 | 导出工程无需另装引擎；MP4 需本地兼容的 HyperFrames CLI |
 | Editroom | .room 多轨工程、在本机 Editroom 中打开，或独立原生 MP4 渲染 | 工程打包无需 macOS；原生 MP4 需 macOS、Xcode 26.x 和本地构建的 helper |
 
-另外支持剪映和 CapCut 草稿、FCPXML、Premiere XML、WAV/MP3/M4A、GIF、海报与静帧、PDF/PPTX、ProRes 4444、HEVC、SRT 和 VTT。支持的标题和关键帧可保留为剪映/CapCut 原生文本；复杂网页内容在部分格式中会转成媒体。详见[上游功能与待验边界](docs/upstream-coverage.md)。
+另外支持剪映和 CapCut 草稿、FCPXML、Premiere XML、WAV/MP3/M4A、GIF、海报与静帧、PDF/PPTX、ProRes 4444、HEVC、SRT 和 VTT。支持的标题和关键帧可保留为剪映/CapCut 原生文本；复杂网页内容在部分格式中会转成媒体。详见[上游功能与待验边界](docs/upstream-coverage.md)和[验收记录](docs/acceptance.md)。
 
 Git 子模块固定了三个上游版本。仅运行基础工作台无需初始化这些参考仓库。构建原生后端前，从仓库根目录执行：
 
@@ -139,6 +139,7 @@ npm test
 npm run check:composer
 npm run check:editor
 npm run check:creative
+npm run check:media-ui
 ```
 
 测试覆盖时间轴、撤销、并发写入、模型协议、项目技能、媒体替换、三类工程交换和渲染器隔离。本地已安装原生 helper 时会运行实际原生导出测试。媒体解码和字体栅格化会随平台与编码器变化，不同后端的像素、字形和体积可能略有差异。

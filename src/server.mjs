@@ -78,12 +78,12 @@ const json = (res, data, status = 200) => {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(data));
 };
-async function body(req) {
+async function body(req, limit = 256 * 1024) {
   let total = 0;
   const chunks = [];
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 256 * 1024) throw fail('请求超过大小上限。', 413);
+    if (total > limit) throw fail('请求超过大小上限。', 413);
     chunks.push(chunk);
   }
   try {
@@ -325,7 +325,7 @@ export async function startStudio({
           if (get && tail[0] === 'source')
             return json(res, await sourceRead({ ...opts, path: u.searchParams.get('path') }));
           if (post && tail[0] === 'source') {
-            const b = await body(req);
+            const b = await body(req, 6 * 1024 * 1024);
             return json(
               res,
               await sourceWrite({ ...opts, path: b.path, text: b.text, expectedHash: b.expectedHash })
@@ -534,7 +534,7 @@ export async function startStudio({
           throw e;
         }
       }
-      const b = await body(req);
+      const b = await body(req, action === 'process-media' ? 512 * 1024 : undefined);
       checkRevision(project, b.revision);
       if (action === 'analyze-media') {
         const controller = new AbortController(),

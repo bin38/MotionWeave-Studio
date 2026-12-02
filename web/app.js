@@ -1,3 +1,4 @@
+import { CommandPalette } from './commands.js';
 import { defaultType as typeDefaults } from './title-paint.js';
 import { sampleMotion } from './motion-curve.js';
 import { Preview, projectFrames, timecode, localURL, popScale } from './preview.js';
@@ -179,6 +180,20 @@ const editorAPI = {
 };
 const storyboard = new Storyboard(editorAPI);
 const processor = new MediaProcessor(editorAPI);
+new CommandPalette({
+  ...editorAPI,
+  tab,
+  selectClip,
+  async showNative(engine) {
+    tab('tools', 'native', false);
+    await nativePanel.refresh();
+    if (engine) {
+      $('wb-engine').value = engine;
+      $('wb-engine').dispatchEvent(new Event('change'));
+      $('wb-create').focus();
+    } else $('wb-templates').focus();
+  },
+});
 
 function setBusy(on, message = '正在保存') {
   busy = on;
@@ -188,6 +203,7 @@ function setBusy(on, message = '正在保存') {
     'projects',
     'format',
     'board-open',
+    'commands-open',
     'marks-open',
     'new-project',
     'restore-project',
@@ -212,8 +228,8 @@ function setBusy(on, message = '正在保存') {
   assistant.updateControls();
 }
 
-function tab(group, name) {
-  if (group === 'tools' && name === 'native') nativePanel.refresh();
+function tab(group, name, reloadNative = true) {
+  if (group === 'tools' && name === 'native' && reloadNative) nativePanel.refresh();
   const members = group === 'tools' ? ['assets', 'inspector', 'native'] : ['chat', 'references', 'skills'];
   for (const member of members) {
     $('tab-' + member).setAttribute('aria-selected', String(member === name));

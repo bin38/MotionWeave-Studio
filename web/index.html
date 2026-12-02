@@ -33,6 +33,16 @@
         ><input class="sr-only" type="file" accept=".zip,application/zip" id="restore-input" tabindex="-1" />
       </div>
       <div class="app-actions">
+        <button
+          type="button"
+          id="commands-open"
+          disabled
+          class="quiet"
+          aria-label="查找功能"
+          title="查找功能（⌘/Ctrl+K）"
+        >
+          查找功能 <kbd>⌘ K</kbd>
+        </button>
         <button type="button" id="board-open" class="quiet" title="打开分镜画布">分镜画布</button>
         <span id="save-status" role="status" class="saved">正在打开</span>
         <button id="undo" type="button" class="quiet" title="撤销最近的编辑 (⌘/Ctrl+Z)" disabled>
@@ -523,6 +533,24 @@
         </div>
         <span role="alert" id="marks-error" hidden></span>
       </div>
+    </dialog>
+    <dialog id="commands-dialog" aria-labelledby="commands-title">
+      <div class="command-top">
+        <h2 id="commands-title">查找功能</h2>
+        <button type="button" data-close="commands-dialog" aria-label="关闭查找功能">×</button>
+      </div>
+      <input
+        id="command-query"
+        type="search"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="command-results"
+        aria-label="搜索工作台功能"
+        placeholder="搜索调色、分镜、声音、原生工程…"
+        autocomplete="off"
+      />
+      <div id="command-results" role="listbox" aria-label="功能列表"></div>
+      <div id="command-message" role="status"></div>
     </dialog>
     <dialog id="code-dialog" aria-labelledby="source-heading">
       <div class="studio-frame-head">

@@ -5,6 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 18
     env:
       GIT_LFS_SKIP_SMUDGE: "1"
     steps:
@@ -18,4 +19,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg zip unzip
       - run: npm ci --ignore-scripts
       - run: npm run audit:coverage
-      - run: npm test
+      - name: Run test suites
+        shell: bash
+        run: |
+          failed=0
+          for suite in test/*.test.mjs; do
+            echo "::group::$suite"
+            timeout 120s node --test --test-timeout=90000 "$suite" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

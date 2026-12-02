@@ -2530,3 +2530,110 @@ button.track-tag {
   color: var(--muted);
   margin: 4px 0;
 }
+#commands-open {
+  font-size: 12px;
+  white-space: nowrap;
+}
+#commands-open kbd {
+  font: 10px/1.2 ui-monospace, monospace;
+  color: var(--muted);
+}
+#commands-dialog {
+  width: min(510px, 94vw);
+  padding: 12px;
+  max-height: 83dvh;
+}
+.command-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.command-top h2 {
+  font-size: 16px;
+  margin: 0;
+}
+#command-query {
+  width: 100%;
+  margin: 8px 0;
+}
+#command-results {
+  max-height: 54dvh;
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+}
+.command-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 9px;
+  text-align: left;
+  background: transparent;
+}
+.command-item strong,
+.command-item small {
+  display: block;
+}
+.command-item small,
+.command-item > span:last-child {
+  font-size: 11px;
+  color: var(--muted);
+}
+.command-item[aria-selected='true'] {
+  background: var(--raised);
+  box-shadow: inset 2px 0 var(--lime);
+}
+.command-item:disabled {
+  opacity: 0.65;
+}
+#command-message {
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .app-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    height: auto;
+    gap: 3px 10px;
+    padding: 5px 8px;
+  }
+  .app-bar .project-controls {
+    justify-content: flex-end;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    gap: 2px;
+  }
+  .project-controls select {
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: min(48vw, 225px);
+  }
+  .app-bar .app-actions {
+    grid-column: 1 / -1;
+    min-width: 0;
+    width: 100%;
+    margin-left: 0;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+  #commands-open {
+    margin-right: auto;
+  }
+  #commands-open,
+  #board-open {
+    font-size: 12px;
+    white-space: nowrap;
+    min-height: 27px;
+    padding: 3px 7px;
+  }
+  #commands-open kbd {
+    display: none;
+  }
+  .workspace.chat-focus {
+    height: calc(100dvh - 77px);
+  }
+}
