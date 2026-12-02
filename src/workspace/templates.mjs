@@ -15,7 +15,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { fail } from '../store.mjs';
-import { readNarrativeStages } from './template-board.mjs';
 
 const exec = promisify(execFile);
 const studio = fileURLToPath(new URL('../../', import.meta.url));
@@ -86,6 +85,38 @@ async function checkBuiltin(root, id, manifest) {
     }
   }
 }
+// Only the pinned catalog's inferred narrative intervals are recognized.
+// A missing boundary or an unlabelled interval cannot become an invented shot.
+export function readNarrativeStages(timeline) {
+  const rows = timeline?.narrativeStages;
+  if (!Array.isArray(rows) || !rows.length || rows.length > 300) return null;
+  const stages = [];
+  let previous = 0;
+  for (const s of rows) {
+    if (
+      !s ||
+      s.status !== 'inferred' ||
+      typeof s.label !== 'string' ||
+      !s.label.trim() ||
+      s.label.length > 100 ||
+      /[\u0000-\u001f\u007f]/.test(s.label) ||
+      !Number.isFinite(s.start) ||
+      !Number.isFinite(s.end) ||
+      s.start < 0 ||
+      s.end <= s.start ||
+      s.end > 8 * 3600 ||
+      Math.abs(s.start - previous) > 1e-5
+    )
+      return null;
+    stages.push({ label: s.label.trim(), start: s.start, end: s.end });
+    previous = s.end;
+  }
+  const duration = timeline.referenceImplementation?.durationSeconds;
+  if (duration !== undefined && (!Number.isFinite(duration) || Math.abs(duration - previous) > 1e-5))
+    return null;
+  return stages;
+}
+
 async function repositoryCatalog() {
   const root = await realpath(configRoot()).catch(() => {
     throw fail('请检出 OpenMotion 子模块或配置 MOTIONWEAVE_OPENMOTION_ROOT。', 503);
@@ -131,12 +162,10 @@ async function repositoryCatalog() {
             throw fail('模板目录条目标识不一致。');
           const entry = { ...record.entry, ...record.locales?.['zh-CN'] },
             o = entry.original || {};
-          const narrative = await data(root, catalog + id + '/source/timeline.json').then(
+          // Optional timing metadata cannot make an otherwise valid visual reference disappear.
+          const narrative = await data(root, catalog + id + '/source/timeline.json', 128 * 1024).then(
             readNarrativeStages,
-            (error) => {
-              if (error.code === 'ENOENT') return null;
-              throw error;
-            }
+            () => null
           );
           let canApply = false;
           if (entry.files?.some((f) => f.path === 'index.html')) {

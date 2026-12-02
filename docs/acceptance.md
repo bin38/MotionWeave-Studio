@@ -4,6 +4,7 @@
 
 | 工作流 | 实际检查 | 可复验的入口 |
 |---|---|---|
+| 参考目录到分镜 | 从 286 个有结构化阶段的参考取镜头说明与时长；真实模板测试保留原时间轴，整次转换可撤销 | `test/template-board.test.mjs` |
 | 分镜到剪辑 | 排列分镜卡，组装两段素材与文字，分割、修剪和音画移动后撤销 | `npm run check:creative`、`npm run check:editor` |
 | 画幅与时间 | 从 24 fps 工程改为 60 fps，复核媒体入点、时长、关键帧、标记、分镜和入出点；旧版历史可用 | `test/settings.test.mjs`、`test/portable-workspace.test.mjs` |
 | 媒体与声音 | 实际读取源画面、波形、直方图及色度矢量；检测镜头变化、停顿并把结果设为标记；素材处理以像素、声谱和时间码核对 | `npm run check:media-ui`、`test/media-lab.test.mjs` |

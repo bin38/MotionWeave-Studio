@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
 import { newProject } from '../src/domain/index.mjs';
 import { editBoard } from '../src/domain/board.mjs';
-import { importTemplateBoard, readNarrativeStages } from '../src/workspace/template-board.mjs';
-import { listTemplates } from '../src/workspace/templates.mjs';
+import { importTemplateBoard } from '../src/workspace/template-board.mjs';
+import { listTemplates, readNarrativeStages } from '../src/workspace/templates.mjs';
 
 const sourceReady = await access(
   new URL('../upstream/OpenMotion/library/templates/catalog/catalog.json', import.meta.url)
