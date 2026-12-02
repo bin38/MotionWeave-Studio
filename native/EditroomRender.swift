@@ -26,33 +26,89 @@ enum MotionWeaveRender {
         let data = try Data(contentsOf: room)
         let top = try fields(JSONSerialization.jsonObject(with: data), ["version","project"])
         guard top["version"] as? Int == 1 else { throw RenderFailure("工程版本无效") }
-        let raw = try fields(top["project"], ["width","height","fps","settingsLocked","videoTracks","audioTracks","clips","assets"])
-        let clipFields: Set<String> = ["id","trackID","kind","start","duration","sourceStart","speed","fadeIn","fadeOut","gainDB","color","text","assetID","linkID","transform"]
+        let raw = try fields(top["project"], ["width","height","fps","settingsLocked","videoTracks","audioTracks","clips","assets","markers","inPoint","outPoint"])
+        let clipFields: Set<String> = ["id","trackID","kind","start","duration","sourceStart","speed","fadeIn","fadeOut","gainDB","color","text","assetID","linkID","transform","motionweaveOpacity","dropShadow","motionweaveKeys","motionweaveRate","motionweaveOffset"]
         let rgbaFields: Set<String> = ["r","g","b","a"]
         guard let clips = raw["clips"] as? [Object], clips.count <= 10000,
               let assets = raw["assets"] as? [Object], assets.count <= 128
         else { throw RenderFailure("项目片段或素材数量无效") }
+        if let list = raw["markers"] {
+            guard let markers = list as? [Object], markers.count <= 10000 else { throw RenderFailure("标记数量无效") }
+            for mark in markers {
+                _ = try fields(mark, ["id","time","name","tint"])
+                guard let label = mark["name"] as? String, label.utf16.count <= 1000,
+                      let time = mark["time"] as? Double, time.isFinite && time >= 0
+                else { throw RenderFailure("标记时间或名称无效") }
+            }
+        }
         for key in ["videoTracks", "audioTracks"] {
             guard let tracks = raw[key] as? [Object], tracks.count <= 3001 else { throw RenderFailure("轨道上限已达到") }
-            for track in tracks { _ = try fields(track, ["kind", "id"]) }
+            for track in tracks {
+                _ = try fields(track, ["kind", "id", "muted", "solo", "hidden", "locked"])
+                guard ["muted","solo","hidden","locked"].allSatisfy({track[$0]==nil || track[$0] is Bool})
+                else { throw RenderFailure("轨道状态无效") }
+            }
         }
         for asset in assets {
             _ = try fields(asset, ["id","name","kind","path","relativePath","duration","width","height","fps","hasAudio"])
             guard let path = asset["relativePath"] as? String, path == asset["path"] as? String,
-                  path.range(of: #"^assets/media-[0-9]+\.(mp4|mov|webm|m4v|mp3|m4a|wav|flac|ogg|png|webp|jpg|jpeg)$"#,
+                  path.range(of: #"^assets/(?:media|proxy)-[0-9]+\.(mp4|mov|webm|m4v|mp3|m4a|wav|flac|ogg|png|webp|jpg|jpeg)$"#,
                              options: .regularExpression) != nil
             else { throw RenderFailure("素材路径必须位于工程的 assets 目录中") }
         }
         for clip in clips {
             _ = try fields(clip, clipFields)
-            let text = try fields(clip["text"], ["string","fontName","bold","size","x","y","color"])
+            if let rawKeys = clip["motionweaveKeys"] {
+                guard clip["kind"] as? String == "text", let keys = rawKeys as? [Object], !keys.isEmpty, keys.count <= 10000,
+                      let rate = clip["motionweaveRate"] as? Double, rate >= 1 && rate <= 120,
+                      let phase = clip["motionweaveOffset"] as? Int, phase >= 0 else { throw RenderFailure("标题关键帧无效") }
+                var last = -1
+                for key in keys {
+                    _ = try fields(key, ["frame","x","y","scale","opacity","rotation","ease"])
+                    guard let frame = key["frame"] as? Int, frame > last, let ease = key["ease"] as? String,
+                          ["linear","smooth","hold"].contains(ease),
+                          ["x","y","scale","opacity","rotation"].allSatisfy({ (key[$0] as? Double)?.isFinite == true }),
+                          (0...1).contains(key["opacity"] as? Double ?? -1),
+                          (0.01...20).contains(key["scale"] as? Double ?? -1)
+                    else { throw RenderFailure("标题关键帧范围无效") }
+                    last = frame
+                }
+            }
+            if let value = clip["dropShadow"] {
+                let guardEffect = try fields(value, ["on","color","opacity","blur","distance"])
+                _ = try fields(guardEffect["color"], rgbaFields)
+                guard guardEffect["on"] as? Bool == true,
+                      ["opacity","blur","distance"].allSatisfy({ guardEffect[$0] as? Double == 0 })
+                else { throw RenderFailure("透明视频的合成提示无效") }
+            }
+            if let opacity = clip["motionweaveOpacity"] {
+                guard let v = opacity as? Double, (0...1).contains(v) else { throw RenderFailure("透明度超出范围") }
+            }
+            let text = try fields(clip["text"], ["string","fontName","bold","size","x","y","color","outline","shadow"])
             _ = try fields(clip["color"], rgbaFields)
             _ = try fields(text["color"], rgbaFields)
+            guard let family = text["fontName"] as? String, family.count <= 80,
+                  let height = raw["height"] as? Int, height >= 64 else { throw RenderFailure("标题字体参数无效") }
+            let unit = 1080.0 / Double(height)
+            if let rawOutline = text["outline"] {
+                let o = try fields(rawOutline, ["on","color","width"])
+                guard o["on"] is Bool, let v = o["width"] as? Double, (0...(30*unit+1e-6)).contains(v)
+                else { throw RenderFailure("标题描边参数无效") }
+                _ = try fields(o["color"], rgbaFields)
+            }
+            if let rawShadow = text["shadow"] {
+                let s = try fields(rawShadow, ["on","color","opacity","blur","distance"])
+                guard s["on"] is Bool, let v = s["opacity"] as? Double, (0...1).contains(v),
+                      ["blur","distance"].allSatisfy({ (0...(80*unit+1e-6)).contains(s[$0] as? Double ?? -1) })
+                else { throw RenderFailure("标题阴影参数无效") }
+                _ = try fields(s["color"], rgbaFields)
+            }
             guard let words = text["string"] as? String, words.utf16.count <= 2000,
-                  let size = text["size"] as? Double, (1...1024).contains(size)
+                  let size = text["size"] as? Double, size.isFinite, (0.1...9000).contains(size),
+                  clip["kind"] as? String != "text" || (5.999999...512.000001).contains(size / unit)
             else { throw RenderFailure("文字参数无效") }
             if let transform = clip["transform"] {
-                let tf = try fields(transform, ["scale","x","y","zoom","xMove","yMove"])
+                let tf = try fields(transform, ["scale","x","y","zoom","xMove","yMove","freePosition"])
                 guard let scale = tf["scale"] as? Double, (0.1...4).contains(scale),
                       let x = tf["x"] as? Double, abs(x) <= 4, let y = tf["y"] as? Double, abs(y) <= 4
                 else { throw RenderFailure("弹字缩放或位置无效") }
@@ -60,7 +116,7 @@ enum MotionWeaveRender {
                     let curve = try fields(tf[k], ["mode","p1","p2","p3","p4","smooth","from"])
                     guard curve["mode"] as? String == "in",
                           ["p1","p2","p3","p4"].allSatisfy({ n in
-                              guard let v = curve[n] as? Double else { return false }; return (0...28800).contains(v)
+                              guard let v = curve[n] as? Double else { return false }; return (-28800...28800).contains(v)
                           }), let from = curve["from"] as? Double, abs(from) <= 4 else { throw RenderFailure("未知弹字曲线") }
                 }
             }

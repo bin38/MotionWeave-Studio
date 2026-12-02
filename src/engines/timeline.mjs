@@ -1,7 +1,10 @@
 export const stageColor = '#10131b';
 
 export function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  return String(value).replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])
+  );
 }
 
 export function colorOf(clip) {
@@ -9,7 +12,7 @@ export function colorOf(clip) {
 }
 
 export function durationFrames(project) {
-  return Math.max(0, ...project.clips.map(clip => clip.start + clip.duration));
+  return Math.max(0, ...project.clips.map((clip) => clip.start + clip.duration));
 }
 
 export function isTitle(clip) {
@@ -24,6 +27,9 @@ export function lanes(project) {
     if (!/^(?:V[1-8]|A[1-4])$/.test(clip.track)) throw new Error('未知时间轴轨道');
     if (!grouped.has(clip.track)) grouped.set(clip.track, []);
     grouped.get(clip.track).push({ index, clip });
+  }
+  for (const [track, state] of Object.entries(project.trackStates ?? {})) {
+    if (!grouped.has(track) && Object.values(state).some(Boolean)) grouped.set(track, []);
   }
   const tracks = [...grouped.keys()].sort((a, b) => {
     if (a[0] !== b[0]) return a[0] === 'V' ? -1 : 1;
@@ -44,6 +50,7 @@ export function lanes(project) {
       (rows[level] ??= []).push(item);
       placed.push({ start: clip.start, end: clip.start + clip.duration, level });
     }
+    if (!rows.length) rows.push([]);
     rows.forEach((items, level) => result.push({ track, level, items }));
   }
   return result;
@@ -60,11 +67,15 @@ export function textSize(clip) {
 }
 
 export function popOf(clip) {
-  const { from=.75, peak=1.18, peakFrame=3, settleFrame=7 } = clip.pop ?? {};
+  const { from = 0.75, peak = 1.18, peakFrame = 3, settleFrame = 7 } = clip.pop ?? {};
   const curve = { from, peak, peakFrame, settleFrame };
-  if (![curve.from,curve.peak].every(n => Number.isFinite(n) && n >= .1 && n <= 4) ||
-      !Number.isSafeInteger(curve.peakFrame) || curve.peakFrame < 1 ||
-      !Number.isSafeInteger(curve.settleFrame) || curve.settleFrame <= curve.peakFrame) {
+  if (
+    ![curve.from, curve.peak].every((n) => Number.isFinite(n) && n >= 0.1 && n <= 4) ||
+    !Number.isSafeInteger(curve.peakFrame) ||
+    curve.peakFrame < 1 ||
+    !Number.isSafeInteger(curve.settleFrame) ||
+    curve.settleFrame <= curve.peakFrame
+  ) {
     throw new Error('弹词曲线的缩放或帧位置无效');
   }
   return curve;
@@ -73,7 +84,7 @@ export function popOf(clip) {
 // This pure function is embedded in both HTML formats. A trim clips the
 // curve in time, preserving every earlier frame even on very short clips.
 export function popScale(f, { from, peak, peakFrame, settleFrame }) {
-  const ease = t => t * t * (3 - 2 * t);
+  const ease = (t) => t * t * (3 - 2 * t);
   if (f < peakFrame) return from + (peak - from) * ease(Math.max(0, f) / peakFrame);
   if (f < settleFrame) return peak + (1 - peak) * ease((f - peakFrame) / (settleFrame - peakFrame));
   return 1;

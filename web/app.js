@@ -1,4 +1,9 @@
-import { Preview, projectFrames, timecode, localURL } from './preview.js';
+import { defaultType as typeDefaults } from './title-paint.js';
+import { sampleMotion } from './motion-curve.js';
+import { Preview, projectFrames, timecode, localURL, popScale } from './preview.js';
+import { Storyboard } from './storyboard.js';
+import { MediaProcessor } from './processor.js';
+import { NativePanel } from './workbenches.js';
 import { AssistantPanel } from './assistant.js';
 import { Timeline, clipLabel } from './timeline.js';
 
@@ -17,6 +22,17 @@ let busy = false;
 let sceneKey = '';
 let noticeTimer;
 let pendingReplacement = null;
+const independentGroups = new Set();
+function follows(clip) {
+  return clip?.linkGroup && !independentGroups.has(project.id + '/' + clip.linkGroup);
+}
+function moveOps(clip, start, track) {
+  if (!follows(clip)) return [{ type: 'move', clipId: clip.id, start, track }];
+  const ops = [];
+  if (start !== clip.start) ops.push({ type: 'moveLinked', clipId: clip.id, start });
+  if (track !== clip.track) ops.push({ type: 'move', clipId: clip.id, track });
+  return ops;
+}
 const selectedClip = () => project?.clips.find((c) => c.id === selected);
 const endpoint = (path) => '/api/projects/' + encodeURIComponent(project.id) + path;
 
@@ -68,9 +84,16 @@ const timeline = new Timeline({
     preview.seek(frame);
   },
   onSelect: (id) => selectClip(id),
-  onMove: (id, start) => {
+  onMove: (id, start, track) => {
     if (busy) return refreshTimeline();
-    update('/edit', { op: { type: 'move', clipId: id, start } }, { select: id, inspect: true });
+    const clip = project.clips.find((c) => c.id === id);
+    if (clip) update('/edit', { ops: moveOps(clip, start, track) }, { select: id, inspect: true });
+  },
+  onTrackMenu: (track) => openTrack(track),
+  onTrim: (id, start, duration) => {
+    if (busy) return refreshTimeline();
+    preview.pause();
+    update('/edit', { op: { type: 'trim', clipId: id, start, duration } }, { select: id });
   },
 });
 const preview = new Preview({
@@ -81,12 +104,30 @@ const preview = new Preview({
     if (!project) return;
     $('current-time').textContent = timecode(frame, project.fps);
     timeline.setFrame(frame);
+    if ($('marks-dialog').open) renderMarkTime();
+    syncCutTools();
+    syncKeyAdd();
   },
   onPlaying: (playing) => {
     $('play').classList.toggle('playing', playing);
     $('play').setAttribute('aria-label', playing ? '暂停' : '播放');
   },
   onError: (message) => notify(message, true),
+  canEdit: () => Boolean(project) && !busy,
+  onSelect: (id) => selectClip(id, false),
+  onText: (clip, text) =>
+    update('/edit', { op: { type: 'setText', clipId: clip.id, text } }, { select: clip.id }),
+  onPosition: (clip, pos) => {
+    if (clip.keyframes?.length) {
+      const frame = preview.frame - clip.start + (clip.motionOffset ?? 0);
+      return putKey(clip, { ...currentKey(clip, frame), ...pos, frame });
+    }
+    return update(
+      '/edit',
+      { op: { type: clip.assetId ? 'mediaStyle' : 'style', clipId: clip.id, ...pos } },
+      { select: clip.id }
+    );
+  },
 });
 
 const assistant = new AssistantPanel({
@@ -104,12 +145,50 @@ const assistant = new AssistantPanel({
   pause: () => preview.pause(),
 });
 
+const nativePanel = new NativePanel({
+  getProject: () => project,
+  isBusy: () => busy,
+  request,
+  post,
+  setBusy,
+  notify,
+  setProject: (next) => showProject(next),
+  openImported: async (next) => {
+    directories = (await request('/api/projects')).projects;
+    renderProjects();
+    catalog = await readCatalog(next.id);
+    showProject(next);
+  },
+});
+
+const editorAPI = {
+  getProject: () => project,
+  isBusy: () => busy,
+  selectedClip,
+  getFrame: () => preview.frame,
+  seek: (frame) => {
+    preview.pause();
+    preview.seek(frame);
+  },
+  post,
+  request,
+  notify,
+  setBusy,
+  showProject,
+  pause: () => preview.pause(),
+};
+const storyboard = new Storyboard(editorAPI);
+const processor = new MediaProcessor(editorAPI);
+
 function setBusy(on, message = '正在保存') {
   busy = on;
   document.body.setAttribute('aria-busy', String(on));
   $('save-status').textContent = on ? message : project ? '已保存' : '未打开';
   for (const id of [
     'projects',
+    'format',
+    'board-open',
+    'marks-open',
     'new-project',
     'restore-project',
     'export-submit',
@@ -122,22 +201,27 @@ function setBusy(on, message = '正在保存') {
   ]) {
     $(id).disabled = on || (!project && !['new-project', 'restore-project', 'projects'].includes(id));
   }
+  $('clip-controls').disabled = on || Boolean(project?.trackStates?.[selectedClip()?.track]?.locked);
   $('undo').disabled = on || !project?.canUndo;
   $('redo').disabled = on || !project?.canRedo;
   for (const el of document.querySelectorAll('#skill-list input,#inspector button,#asset-list button'))
     el.disabled = on;
+  syncCutTools();
+  syncKeyAdd();
+  if (selectedClip() && !selectedClip().assetId) keyFields(selectedClip());
   assistant.updateControls();
 }
 
 function tab(group, name) {
-  const members = group === 'tools' ? ['assets', 'inspector'] : ['chat', 'references', 'skills'];
+  if (group === 'tools' && name === 'native') nativePanel.refresh();
+  const members = group === 'tools' ? ['assets', 'inspector', 'native'] : ['chat', 'references', 'skills'];
   for (const member of members) {
     $('tab-' + member).setAttribute('aria-selected', String(member === name));
     $(member + '-panel').hidden = member !== name;
   }
 }
 for (const [group, names] of [
-  ['tools', ['assets', 'inspector']],
+  ['tools', ['assets', 'inspector', 'native']],
   ['assistant', ['chat', 'references', 'skills']],
 ]) {
   for (const name of names) {
@@ -156,12 +240,52 @@ for (const [group, names] of [
 function refreshTimeline() {
   if (!project) return;
   timeline.setProject(project, selected, preview.frame);
+  preview.select(selected);
+  syncCutTools();
   const count = project.clips.length;
   $('timeline-info').textContent = count + ' 个片段';
   const clip = selectedClip();
   $('selection-label').textContent = clip ? clip.track + ' · ' + clipLabel(clip, project) : '未选择片段';
   $('total-time').textContent = timecode(projectFrames(project), project.fps) + ' / ' + project.fps + ' fps';
 }
+
+const cutCommands = {
+  split: 'cut-split',
+  duplicate: 'cut-duplicate',
+  rippleDelete: 'cut-ripple',
+  closeGap: 'cut-gap',
+};
+function syncCutTools() {
+  const clip = selectedClip();
+  for (const [op, id] of Object.entries(cutCommands)) {
+    let enabled = !!clip && !busy && !project.trackStates?.[clip.track]?.locked;
+    if (enabled && op === 'split')
+      enabled = preview.frame > clip.start && preview.frame < clip.start + clip.duration;
+    if (enabled && op === 'closeGap') {
+      const end = Math.max(
+        0,
+        ...project.clips
+          .filter((c) => c.track === clip.track && c.start < clip.start)
+          .map((c) => c.start + c.duration)
+      );
+      enabled = clip.start > end;
+    }
+    $(id).disabled = !enabled;
+  }
+}
+function applyCut(op) {
+  const clip = selectedClip();
+  if (!clip || busy || $(cutCommands[op]).disabled) return;
+  preview.pause();
+  const edit = { type: op, clipId: clip.id };
+  if (op === 'split') edit.at = preview.frame;
+  update(
+    '/edit',
+    { op: edit },
+    op === 'split' || op === 'duplicate' ? { selectNew: true, matchClip: clip } : {}
+  );
+}
+for (const [op, id] of Object.entries(cutCommands)) $(id).onclick = () => applyCut(op);
 
 function selectClip(id, seek = true) {
   const clip = project?.clips.find((c) => c.id === id);
@@ -177,15 +301,139 @@ function selectClip(id, seek = true) {
   assistant.selectionChanged();
 }
 
+let keyChoice = null;
+function currentKey(c, frame) {
+  if (c.keyframes?.some((k) => k.frame === frame)) return { ...c.keyframes.find((k) => k.frame === frame) };
+  if (c.keyframes?.length) return { ...sampleMotion(c.keyframes, frame), frame, ease: 'smooth' };
+  return {
+    frame,
+    x: c.x ?? 0.5,
+    y: c.y ?? 0.5,
+    scale: c.effect === 'pop' ? popScale(frame, c.pop) : 1,
+    opacity: 1,
+    rotation: 0,
+    ease: 'smooth',
+  };
+}
+function syncKeyAdd() {
+  const c = selectedClip(),
+    active = c && !c.assetId && preview.frame >= c.start && preview.frame < c.start + c.duration;
+  $('key-add').disabled = busy || !active;
+}
+function keyFields(c) {
+  const k = c.keyframes?.find((k) => k.frame === Number($('key-select').value));
+  const defaults = { x: 0.5, y: 0.5, scale: 1, opacity: 1, rotation: 0 };
+  for (const [name, value] of Object.entries(defaults)) {
+    const input = $('key-' + name);
+    input.disabled = !k;
+    input.value = +((k?.[name] ?? value) * (name === 'rotation' ? 1 : 100)).toFixed(3);
+  }
+  $('key-ease').disabled = $('key-remove').disabled = $('key-save').disabled = !k;
+  $('key-ease').value = k?.ease || 'smooth';
+}
+function renderKeys(c) {
+  $('keyframe-box').hidden = !!c.assetId;
+  if (c.assetId) return;
+  const keys = c.keyframes || [];
+  const select = $('key-select');
+  select.replaceChildren(...keys.map((k) => new Option('源第 ' + k.frame + ' 帧', k.frame)));
+  $('key-count').textContent = String(keys.length);
+  select.disabled = !keys.length;
+  if (keyChoice?.id === c.id && keys.some((k) => k.frame === keyChoice.frame))
+    select.value = String(keyChoice.frame);
+  keyFields(c);
+  syncKeyAdd();
+}
+async function putKey(c, k) {
+  const keys = [...(c.keyframes || []).filter((f) => f.frame !== k.frame), k].sort(
+    (a, b) => a.frame - b.frame
+  );
+  keyChoice = { id: c.id, frame: k.frame };
+  return update('/edit', { op: { type: 'keyframes', clipId: c.id, keys } }, { select: c.id });
+}
+$('key-select').onchange = () => {
+  const c = selectedClip();
+  if (!c) return;
+  const frame = Number($('key-select').value);
+  keyChoice = { id: c.id, frame };
+  const at = c.start + frame - (c.motionOffset ?? 0);
+  if (at >= c.start && at < c.start + c.duration) {
+    preview.pause();
+    preview.seek(at);
+  }
+  keyFields(c);
+};
+$('key-add').onclick = () => {
+  const c = selectedClip();
+  if (!c || $('key-add').disabled) return;
+  const frame = preview.frame - c.start + (c.motionOffset ?? 0);
+  putKey(c, currentKey(c, frame));
+};
+$('key-remove').onclick = () => {
+  const c = selectedClip();
+  if (!c) return;
+  const frame = Number($('key-select').value);
+  update(
+    '/edit',
+    { op: { type: 'keyframes', clipId: c.id, keys: (c.keyframes || []).filter((k) => k.frame !== frame) } },
+    { select: c.id }
+  );
+};
+$('key-save').onclick = () => {
+  const c = selectedClip();
+  if (!c) return;
+  const frame = Number($('key-select').value),
+    k = { frame, ease: $('key-ease').value };
+  for (const prop of ['x', 'y', 'scale', 'opacity', 'rotation']) {
+    const el = $('key-' + prop);
+    if (!el.value || !el.reportValidity()) return;
+    k[prop] = el.valueAsNumber / (prop === 'rotation' ? 1 : 100);
+  }
+  putKey(c, k);
+};
+
+function showTypography(clip) {
+  const t = { ...typeDefaults, ...clip.typography };
+  $('font-family').value = t.fontFamily;
+  $('font-weight').value = t.bold ? '700' : '400';
+  $('stroke-width').value = t.outlineWidth;
+  $('stroke-color').value = t.outlineColor;
+  $('shadow-opacity').value = Number((t.shadowOpacity * 100).toFixed(2));
+  $('shadow-blur').value = t.shadowBlur;
+  $('shadow-offset').value = t.shadowOffsetY;
+  $('shadow-color').value = t.shadowColor;
+}
+function typeChanges(clip) {
+  const previous = { ...typeDefaults, ...clip.typography };
+  const next = {
+    fontFamily: $('font-family').value.trim() || typeDefaults.fontFamily,
+    bold: $('font-weight').value === '700',
+    outlineWidth: $('stroke-width').valueAsNumber,
+    outlineColor: $('stroke-color').value,
+    shadowOpacity: $('shadow-opacity').valueAsNumber / 100,
+    shadowBlur: $('shadow-blur').valueAsNumber,
+    shadowOffsetY: $('shadow-offset').valueAsNumber,
+    shadowColor: $('shadow-color').value,
+  };
+  return Object.fromEntries(
+    Object.entries(next).filter(([k, v]) => {
+      if (k === 'outlineColor' || k === 'shadowColor') return previous[k].toLowerCase() !== v;
+      return typeof v === 'number' ? Math.abs(previous[k] - v) > 1e-7 : previous[k] !== v;
+    })
+  );
+}
 function renderInspector() {
   const clip = selectedClip();
   $('inspector-empty').hidden = !!clip;
   $('inspector').hidden = !clip;
   if (!clip) return;
   const hasText = ['motion', 'title'].includes(clip.kind);
+  $('clip-controls').disabled = busy || Boolean(project.trackStates?.[clip.track]?.locked);
   $('clip-heading').textContent =
     { motion: '弹字动效', title: '标题', audio: '音频片段', video: '画面片段' }[clip.kind] || '片段属性';
-  $('clip-track').textContent = clip.track;
+  $('clip-track').textContent = clip.track + (project.trackStates?.[clip.track]?.locked ? ' · 已锁定' : '');
+  $('process-open').hidden = !clip.assetId;
+  renderKeys(clip);
   $('clip-start').value = clip.start;
   $('clip-duration').value = clip.duration;
   const layer = $('clip-layer');
@@ -199,13 +447,53 @@ function renderInspector() {
   const asset = project.assets.find((a) => a.id === clip.assetId);
   $('source-in-field').hidden = !asset || asset.kind === 'image';
   $('captions-tools').hidden = !asset || !['audio', 'video'].includes(asset.kind);
+  const kinds = asset?.kind,
+    peerType = kinds === 'video' ? 'audio' : 'video';
+  $('link-fields').hidden = !['video', 'audio'].includes(kinds);
+  if (!$('link-fields').hidden) {
+    const choices = project.clips.filter(
+      (c) =>
+        c.id !== clip.id &&
+        (!c.linkGroup || c.linkGroup === clip.linkGroup) &&
+        project.assets.find((a) => a.id === c.assetId)?.kind === peerType
+    );
+    $('link-candidate').replaceChildren(
+      ...choices.map(
+        (c) => new Option(c.track + ' · ' + clipLabel(c, project) + ' · ' + c.start + ' 帧', c.id)
+      )
+    );
+    if (clip.linkGroup) {
+      const peer = choices.find((c) => c.linkGroup === clip.linkGroup);
+      if (peer) $('link-candidate').value = peer.id;
+    }
+    $('link-candidate').disabled = !!clip.linkGroup || !choices.length;
+    $('link-clips').hidden = !!clip.linkGroup;
+    $('link-clips').disabled = !choices.length || busy;
+    $('unlink-clips').hidden = $('linked-toggle-label').hidden = !clip.linkGroup;
+    $('link-follow').checked = !!follows(clip);
+  }
   const anchor = clip.anchorId && project.clips.find((c) => c.id === clip.anchorId);
   $('anchor-note').hidden = !anchor;
   $('anchor-note').textContent = anchor ? '跟随源片段 · ' + clipLabel(anchor, project) : '';
   $('source-in').value = clip.sourceStart ?? 0;
   $('text-field').hidden = $('style-fields').hidden = !hasText;
+  $('media-visual').hidden = !asset || asset.kind === 'audio';
+  $('media-sound').hidden = !asset || asset.kind === 'image';
+  if (asset) {
+    $('media-volume').value = Math.round((clip.volume ?? 1) * 100);
+    $('media-muted').checked = Boolean(clip.muted);
+    for (const [tag, value] of Object.entries({
+      scale: clip.scale ?? 1,
+      opacity: clip.opacity ?? 1,
+      x: clip.x ?? 0.5,
+      y: clip.y ?? 0.5,
+    })) {
+      $('media-' + tag).value = +(value * 100).toFixed(2);
+    }
+  }
   if (hasText) {
     $('clip-text').value = clip.text;
+    showTypography(clip);
     $('clip-size').value = clip.fontSize ?? 64;
     $('clip-effect').value = clip.effect ?? (clip.kind === 'motion' ? 'pop' : 'none');
     $('pop-fields').hidden = $('clip-effect').value !== 'pop';
@@ -271,10 +559,13 @@ function renderSkills() {
 function showProject(next, options = {}) {
   const previous = project;
   const changed = next.id !== previous?.id;
-  const frame = changed ? next.playhead ?? 0 : preview.frame;
+  const frame = changed ? next.playhead ?? 0 : Math.round((preview.frame * next.fps) / previous.fps);
   project = next;
   if (changed) {
     selected = null;
+    nativePanel.reset();
+    storyboard.reset();
+    processor.reset();
     clearTimeout(noticeTimer);
     $('notice').hidden = true;
     $('notice').textContent = '';
@@ -285,13 +576,27 @@ function showProject(next, options = {}) {
   if (options.selectNew && previous) {
     const known = new Set(previous.clips.map((c) => c.id));
     const added = next.clips.filter((c) => !known.has(c.id));
-    if (added.length) selected = added[added.length - 1].id;
+    if (added.length) {
+      const match = options.matchClip;
+      selected = (
+        (match && added.find((c) => c.kind === match.kind && c.track === match.track)) ||
+        added.at(-1)
+      ).id;
+    }
   } else if (options.select) selected = options.select;
   if (!next.clips.some((c) => c.id === selected)) selected = null;
   $('projects').value = next.id;
   $('format').textContent = next.width + ' × ' + next.height + ' · ' + next.fps + ' fps';
   document.title = next.name + ' · MotionWeave Studio';
-  const key = JSON.stringify([next.id, next.width, next.height, next.fps, next.assets, next.clips]);
+  const key = JSON.stringify([
+    next.id,
+    next.width,
+    next.height,
+    next.fps,
+    next.assets,
+    next.clips,
+    next.trackStates,
+  ]);
   if (key !== sceneKey) {
     preview.setProject(next, frame);
     sceneKey = key;
@@ -302,10 +607,12 @@ function showProject(next, options = {}) {
   }
   renderAssets();
   renderInspector();
+  storyboard.sync();
   refreshTimeline();
   if (options.select || options.selectNew) assistant.selectionChanged();
   assistant.render();
   renderSkills();
+  if ($('marks-dialog').open) renderMarks();
   setBusy(false);
   const url = new URL(location.href);
   url.searchParams.set('project', next.id);
@@ -421,6 +728,45 @@ $('restore-input').onchange = async () => {
     setBusy(false);
   }
 };
+let editingTrack = null;
+function openTrack(track) {
+  if (!project || busy) return;
+  editingTrack = track;
+  const state = project.trackStates?.[track] || {};
+  $('track-heading').textContent = track + ' 轨道设置';
+  $('track-status').textContent = '';
+  for (const flag of ['locked', 'hidden', 'muted', 'solo']) $('track-' + flag).checked = Boolean(state[flag]);
+  $('track-hidden-label').hidden = !track.startsWith('V');
+  $('track-dialog').showModal();
+}
+$('track-form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!project || busy || !editingTrack) return;
+  const track = editingTrack,
+    op = { type: 'trackState', track };
+  for (const flag of track.startsWith('V')
+    ? ['locked', 'hidden', 'muted', 'solo']
+    : ['locked', 'muted', 'solo'])
+    op[flag] = $('track-' + flag).checked;
+  if (await update('/edit', { op })) $('track-dialog').close();
+  else $('track-status').textContent = $('notice').textContent;
+};
+$('link-follow').onchange = () => {
+  const clip = selectedClip();
+  if (!clip?.linkGroup) return;
+  const key = project.id + '/' + clip.linkGroup;
+  if ($('link-follow').checked) independentGroups.delete(key);
+  else independentGroups.add(key);
+};
+$('link-clips').onclick = () => {
+  const c = selectedClip(),
+    other = $('link-candidate').value;
+  if (c && other) update('/edit', { op: { type: 'linkClips', clipIds: [c.id, other] } }, { select: c.id });
+};
+$('unlink-clips').onclick = () => {
+  const c = selectedClip();
+  if (c?.linkGroup) update('/edit', { op: { type: 'unlinkClips', clipIds: [c.id] } }, { select: c.id });
+};
 $('clip-effect').onchange = () => {
   $('pop-fields').hidden = $('clip-effect').value !== 'pop';
 };
@@ -442,7 +788,7 @@ $('inspector').onsubmit = async (e) => {
     ...(changedSource ? { sourceStart: $('source-in').valueAsNumber } : {}),
   };
   if (duration < c.duration) ops.push(trim);
-  if (start !== c.start || track !== c.track) ops.push({ type: 'move', clipId, start, track });
+  if (start !== c.start || track !== c.track) ops.push(...moveOps(c, start, track));
   if (duration > c.duration || (duration === c.duration && changedSource)) ops.push(trim);
   if (['motion', 'title'].includes(c.kind)) {
     if (c.text !== $('clip-text').value) ops.push({ type: 'setText', clipId, text: $('clip-text').value });
@@ -476,7 +822,38 @@ $('inspector').onsubmit = async (e) => {
       const current = { from: 0.75, peak: 1.18, peakFrame: 3, settleFrame: 7, ...c.pop };
       if (Object.keys(pop).some((key) => Math.abs(pop[key] - current[key]) > 0.00001)) changed.pop = pop;
     }
+    const typography = typeChanges(c);
+    if (Object.keys(typography).length) changed.typography = typography;
     if (Object.keys(changed).length) ops.push({ type: 'style', clipId, ...changed });
+  }
+  if (c.assetId) {
+    const changes = {};
+    const setNumber = (key, fallback) => {
+      const input = $('media-' + key);
+      if (input.value === '') {
+        input.setCustomValidity('请填写数值');
+        input.reportValidity();
+        input.setCustomValidity('');
+        return false;
+      }
+      const value = input.valueAsNumber / 100;
+      if (Math.abs(value - (c[key] ?? fallback)) > 1e-8) changes[key] = value;
+      return true;
+    };
+    if (!$('media-visual').hidden) {
+      for (const [key, fallback] of [
+        ['opacity', 1],
+        ['scale', 1],
+        ['x', 0.5],
+        ['y', 0.5],
+      ])
+        if (!setNumber(key, fallback)) return;
+    }
+    if (!$('media-sound').hidden) {
+      if (!setNumber('volume', 1)) return;
+      if ($('media-muted').checked !== Boolean(c.muted)) changes.muted = $('media-muted').checked;
+    }
+    if (Object.keys(changes).length) ops.push({ type: 'mediaStyle', clipId, ...changes });
   }
   if (ops.length && (await update('/edit', { ops }, { select: clipId }))) notify('已更新片段');
 };
@@ -665,7 +1042,31 @@ document.addEventListener('keydown', (e) => {
   )
     return;
   if (e.key === 'Escape') $('viewer').classList.remove('fullview');
-  if (!project) return;
+  if (!project || busy) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod && !e.altKey && !e.shiftKey && ['i', 'o', 'm'].includes(e.key.toLowerCase())) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (e.key.toLowerCase() === 'm') {
+      clearMarkerDraft();
+      addMark();
+    } else setBound(e.key.toLowerCase() === 'i' ? 'in' : 'out');
+    return;
+  }
+  if (
+    (!mod && !e.altKey && /^(s|g)$/i.test(e.key)) ||
+    (mod && e.key.toLowerCase() === 'd') ||
+    ((e.key === 'Delete' || e.key === 'Backspace') && selected)
+  ) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (e.shiftKey) applyCut('rippleDelete');
+      else if (!project.trackStates?.[selectedClip()?.track]?.locked)
+        update('/edit', { op: { type: 'remove', clipId: selected } });
+    } else applyCut(mod ? 'duplicate' : e.key.toLowerCase() === 's' ? 'split' : 'closeGap');
+    return;
+  }
   if (e.code === 'Space' && !e.target.closest('button')) {
     e.preventDefault();
     preview.toggle();
@@ -680,9 +1081,163 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+function updatePreset() {
+  const key = $('canvas-width').value + 'x' + $('canvas-height').value;
+  $('size-preset').value = Array.from($('size-preset').options).some((o) => o.value === key) ? key : '';
+}
+let editingMark = null;
+function clearMarkerDraft() {
+  editingMark = null;
+  $('mark-label').value = '';
+  $('mark-color').value = 'yellow';
+  $('mark-submit').textContent = '添加标记';
+}
+function renderMarkTime() {
+  $('marks-time').textContent =
+    '播放头 ' + timecode(preview.frame, project.fps) + ' · 第 ' + preview.frame + ' 帧';
+}
+function renderMarks() {
+  renderMarkTime();
+  const box = $('marks-list');
+  box.replaceChildren();
+  for (const m of [...(project.markers || [])].sort((a, b) => a.frame - b.frame)) {
+    const row = make('div', null, 'marker-row');
+    const jump = make('button', timecode(m.frame, project.fps) + '  ' + m.label);
+    jump.type = 'button';
+    jump.title = '跳转到此标记';
+    jump.onclick = () => {
+      preview.pause();
+      preview.seek(m.frame);
+    };
+    const del = make('button', '移除');
+    del.type = 'button';
+    del.setAttribute('aria-label', '移除标记 ' + m.label);
+    del.onclick = () => markUpdate('/markers', { op: 'remove', id: m.id });
+    const edit = make('button', '修改');
+    edit.type = 'button';
+    edit.setAttribute('aria-label', '修改标记 ' + m.label);
+    edit.onclick = () => {
+      editingMark = m.id;
+      preview.pause();
+      preview.seek(m.frame);
+      $('mark-label').value = m.label;
+      $('mark-color').value = m.color;
+      $('mark-submit').textContent = '保存标记';
+      $('mark-label').focus();
+    };
+    row.append(jump, edit, del);
+    box.append(row);
+  }
+  const r = project.inOut;
+  $('marks-range').textContent = r
+    ? timecode(r.start, project.fps) +
+      ' – ' +
+      timecode(r.end, project.fps) +
+      ' · ' +
+      (r.end - r.start) +
+      ' 帧'
+    : '未设置入出点';
+  $('range-clear').disabled = !r;
+}
+async function markUpdate(route, payload) {
+  $('marks-error').hidden = true;
+  const done = await update(route, payload);
+  if (!done && $('marks-dialog').open) {
+    $('marks-error').textContent = $('notice').textContent;
+    $('marks-error').hidden = false;
+  }
+  return done;
+}
+function addMark() {
+  const label = $('mark-label').value.trim() || '标记 ' + ((project.markers?.length ?? 0) + 1);
+  return markUpdate('/markers', {
+    op: editingMark ? 'update' : 'add',
+    ...(editingMark ? { id: editingMark } : {}),
+    frame: preview.frame,
+    label,
+    color: $('mark-color').value,
+  });
+}
+function setBound(which) {
+  const f = preview.frame,
+    r = project.inOut;
+  const start = which === 'in' ? f : Math.min(r?.start ?? 0, f);
+  const end = which === 'out' ? f + 1 : r?.end > f ? r.end : projectFrames(project);
+  return markUpdate('/range', { start, end });
+}
+$('marks-open').onclick = () => {
+  preview.pause();
+  clearMarkerDraft();
+  $('marks-error').hidden = true;
+  renderMarks();
+  $('marks-dialog').showModal();
+};
+$('mark-add-form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (await addMark()) clearMarkerDraft();
+};
+$('range-in').onclick = () => setBound('in');
+$('range-out').onclick = () => setBound('out');
+$('range-clear').onclick = () => markUpdate('/range', { clear: true });
+$('format').onclick = () => {
+  if (!project || busy) return;
+  $('canvas-width').value = project.width;
+  $('canvas-height').value = project.height;
+  $('project-fps').value = project.fps;
+  $('fps-note').hidden = true;
+  $('settings-error').hidden = true;
+  updatePreset();
+  $('settings-dialog').showModal();
+};
+$('size-preset').onchange = () => {
+  const size = $('size-preset').value;
+  if (!size) return $('canvas-width').focus();
+  const [w, h] = size.split('x');
+  $('canvas-width').value = w;
+  $('canvas-height').value = h;
+};
+$('canvas-width').oninput = $('canvas-height').oninput = updatePreset;
+$('project-fps').onchange = () => {
+  $('fps-note').hidden = !project.clips.length || Number($('project-fps').value) === project.fps;
+};
+$('settings-form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!project || busy) return;
+  const width = $('canvas-width').valueAsNumber,
+    height = $('canvas-height').valueAsNumber,
+    fps = Number($('project-fps').value);
+  if (width * height > 4096 * 2160) {
+    $('settings-error').textContent = '画布总像素超过上限。';
+    $('settings-error').hidden = false;
+    return;
+  }
+  if (width === project.width && height === project.height && fps === project.fps)
+    return $('settings-dialog').close();
+  if (await update('/settings', { width, height, fps })) $('settings-dialog').close();
+  else {
+    $('settings-error').textContent = $('notice').textContent;
+    $('settings-error').hidden = false;
+  }
+};
+function exportFormatAvailability() {
+  const full = $('export-format').value === 'motionweave';
+  $('export-range').disabled = !project.inOut || full;
+  if (full) $('export-range').checked = false;
+  const subtitle = ['srt', 'vtt'].includes($('export-format').value);
+  const ready = project.clips.some((c) => c.anchorId && c.track === 'V2' && c.kind === 'title');
+  $('export-caption-note').hidden = !subtitle;
+  $('export-caption-note').textContent = ready
+    ? '将导出绑定口播的 V2 整行字幕及其时码。'
+    : '请先导入并绑定口播字幕，才可导出字幕包。';
+  $('export-submit').disabled = busy || (subtitle && !ready);
+}
+$('export-format').onchange = exportFormatAvailability;
 $('export-open').onclick = () => {
   if (!project) return;
   $('export-result').replaceChildren();
+  $('export-range').disabled = !project.inOut;
+  $('export-range').checked = false;
+  exportFormatAvailability();
   $('export-summary').textContent =
     project.name +
     ' · ' +
@@ -702,7 +1257,11 @@ $('export-form').onsubmit = async (e) => {
   $('export-submit').textContent = '正在导出…';
   $('export-result').textContent = '正在生成文件…';
   try {
-    const data = await post(endpoint('/export'), { format, revision: project.revision });
+    const data = await post(endpoint('/export'), {
+      format,
+      revision: project.revision,
+      ...($('export-range').checked ? { rangeOnly: true } : {}),
+    });
     const link = make('a', '下载 ' + data.filename);
     link.href = localURL(data.url);
     link.download = data.filename;
@@ -713,6 +1272,7 @@ $('export-form').onsubmit = async (e) => {
   } finally {
     setBusy(false);
     $('export-submit').textContent = '开始导出';
+    exportFormatAvailability();
   }
 };
 $('open-editroom').onclick = async () => {

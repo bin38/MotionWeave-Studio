@@ -147,6 +147,12 @@ export function subtitleOps(content, project, clipId) {
 
 export function localToolPlan(message, items) {
   const text = message.trim();
+  const narration = /^\/配音\s+([\s\S]+)$/u.exec(text);
+  if (narration)
+    return {
+      reply: '已生成本地配音，音频已加入时间轴。',
+      ops: [{ type: 'synthesizeSpeech', text: narration[1].trim() }],
+    };
   const candidates = items.filter((i) => ['video', 'audio', 'image'].includes(i.kind));
   const pick = (filter, usage) => {
     const matching = items.filter(filter);

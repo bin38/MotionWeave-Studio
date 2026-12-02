@@ -1,6 +1,8 @@
 import { mkdir, readFile, readdir, rename, writeFile, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { assertUnlocked } from './domain/tracks.mjs';
+import { boundedNavigation } from './workspace/navigation.mjs';
 import { newProject } from './domain/index.mjs';
 
 export const validId = (value) =>
@@ -80,7 +82,7 @@ export class Store {
     await rename(staging, dir);
     return project;
   }
-  mutate(id, revision, change) {
+  mutate(id, revision, change, { history = false } = {}) {
     const dir = this.dir(id);
     const run = (this.pending.get(id) || Promise.resolve())
       .catch(() => {})
@@ -88,7 +90,8 @@ export class Store {
         const snapshot = await this.read(id);
         if (!Number.isSafeInteger(revision) || snapshot.project.revision !== revision)
           throw fail('工程已变更，请刷新后重试。', 409);
-        const next = await change(snapshot);
+        const next = boundedNavigation(await change(snapshot));
+        if (!history) assertUnlocked(snapshot.project, next);
         next.revision = revision + 1;
         next.canUndo = snapshot.undo.length > 0;
         next.canRedo = snapshot.redo.length > 0;
@@ -113,7 +116,20 @@ export class Store {
   }
 }
 export function recordUndo(snapshot) {
-  snapshot.undo.push(structuredClone(snapshot.project.clips));
+  const { width, height, fps, clips } = snapshot.project;
+  snapshot.undo = snapshot.undo.map((entry) =>
+    Array.isArray(entry) ? { width, height, fps, clips: entry } : entry
+  );
+  snapshot.undo.push({
+    width,
+    height,
+    fps,
+    trackStates: snapshot.project.trackStates || {},
+    board: snapshot.project.board || { cards: [] },
+    markers: snapshot.project.markers || [],
+    inOut: snapshot.project.inOut ?? null,
+    clips: structuredClone(clips),
+  });
   if (snapshot.undo.length > 50) snapshot.undo.shift();
   snapshot.redo = [];
 }

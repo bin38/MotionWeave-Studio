@@ -75,6 +75,7 @@ export async function receiveAsset(req, store, project, name) {
       kind,
       url: '/api/projects/' + project.id + '/media/' + filename,
       durationFrames,
+      ...(kind === 'image' ? {} : { durationSeconds: seconds }),
       width: stream.width,
       height: stream.height,
     };

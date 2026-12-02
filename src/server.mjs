@@ -9,8 +9,19 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applyEdit, installSkill, setSkills, skillCatalog } from './domain/index.mjs';
 import { Store, fail, recordUndo, validId } from './store.mjs';
+import { editBoard } from './domain/board.mjs';
 import { authorCues } from './domain/captions.mjs';
 import { importInstruction } from './domain/instructions.mjs';
+import { editMarkers, changeRange, rangeProject } from './workspace/navigation.mjs';
+import { inspectMedia, markAnalysis } from './workspace/analysis.mjs';
+import { bundleProject } from './workspace/bundle.mjs';
+import { embeddingPolicy } from './workspace/embedding.mjs';
+import { listTemplates } from './workspace/templates.mjs';
+import { GenerationBridge } from './workspace/generation.mjs';
+import { assertAssetReplacement } from './workspace/media-limits.mjs';
+import { applyStudioEdit } from './workspace/operations.mjs';
+import { Workbenches } from './workspace/workbenches.mjs';
+import { changeSettings, restoreTimeline, timelineSnapshot } from './workspace/settings.mjs';
 import { restoreArchive } from './interchange.mjs';
 import { receiveAsset } from './media.mjs';
 import { planChat, providerFromEnv } from './chat.mjs';
@@ -123,7 +134,7 @@ function checkRevision(project, revision) {
 }
 function editMany(project, ops) {
   if (!Array.isArray(ops) || ops.length < 1 || ops.length > 40) throw fail('一次编辑需要 1 至 40 个动作。');
-  return ops.reduce((p, op) => applyEdit(p, op), project);
+  return ops.reduce((p, op) => applyStudioEdit(p, op), project);
 }
 export async function startStudio({
   dataDir = process.env.MOTIONWEAVE_DATA || path.join(root, '.motionweave'),
@@ -150,6 +161,8 @@ export async function startStudio({
     '.bin',
     process.platform === 'win32' ? 'openfilm.cmd' : 'openfilm'
   );
+  const benches = new Workbenches({ store, renderer, openfilmBin });
+  const generation = new GenerationBridge({ benches, store });
   const assistantRuns = new AssistantRuns({
     store,
     provider,
@@ -183,7 +196,7 @@ export async function startStudio({
     res.setHeader('cross-origin-resource-policy', 'same-origin');
     res.setHeader(
       'content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; frame-src http://127.0.0.1:* http://localhost:*; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     );
     try {
       const host = req.headers.host,
@@ -236,6 +249,16 @@ export async function startStudio({
                 path.join(root, '.motionweave-tools', 'EditroomRender')
             )),
         });
+      if (resource === 'template-catalog' && get && parts.length === 1)
+        return json(
+          res,
+          await listTemplates({
+            query: u.searchParams.get('q') || '',
+            category: u.searchParams.get('category') || undefined,
+            offset: Number(u.searchParams.get('offset') || 0),
+            limit: Number(u.searchParams.get('limit') || 24),
+          })
+        );
       if (resource === 'import' && post && parts.length === 1)
         return json(res, await restoreArchive(req, store), 201);
       if (resource === 'skills' && get && parts.length === 1) return json(res, { skills: skillCatalog() });
@@ -246,6 +269,130 @@ export async function startStudio({
       }
       const { project } = await store.read(id);
       if (get && parts.length === 2) return json(res, project);
+      if (
+        (get || method === 'HEAD') &&
+        action === 'analysis' &&
+        validId(detail) &&
+        tail.length === 1 &&
+        /^(?:image|waveform|histogram|vectorscope)\.png$/.test(tail[0])
+      ) {
+        return await sendFile(req, res, path.join(store.dir(id), 'analysis', detail, tail[0]));
+      }
+      if (action === 'workbenches') {
+        if (get && !detail) return json(res, await benches.list(id));
+        if (post && !detail) return json(res, await benches.create(project, await body(req)), 201);
+        if (
+          validId(detail) &&
+          tail.length === 1 &&
+          ['sources', 'source', 'restore-source', 'source-suggest'].includes(tail[0])
+        ) {
+          const { sourceList, sourceRead, sourceWrite, sourceRestore } = await import(
+            './workspace/source-edits.mjs'
+          );
+          const { meta, sourceDirectory } = await benches.info(id, detail);
+          if (meta.engine === 'editroom')
+            throw fail('此面板编辑 HTML 动效源码，请在 Editroom 中编辑 .room。');
+          const opts = {
+            rootDirectory: sourceDirectory,
+            historyDirectory: path.join(store.dir(id), 'source-history', detail),
+          };
+          if (post && tail[0] === 'source-suggest') {
+            const b = await body(req),
+              controller = new AbortController(),
+              abort = () => {
+                if (!res.writableEnded) controller.abort();
+              };
+            res.once('close', abort);
+            const { suggestSource } = await import('./workspace/source-assistant.mjs');
+            try {
+              return json(
+                res,
+                await suggestSource({
+                  ...opts,
+                  path: b.path,
+                  message: b.message,
+                  expectedHash: b.expectedHash,
+                  assistant: b.assistant,
+                  provider,
+                  signal: controller.signal,
+                })
+              );
+            } finally {
+              res.off('close', abort);
+            }
+          }
+          if (get && tail[0] === 'sources') return json(res, await sourceList(opts));
+          if (get && tail[0] === 'source')
+            return json(res, await sourceRead({ ...opts, path: u.searchParams.get('path') }));
+          if (post && tail[0] === 'source') {
+            const b = await body(req);
+            return json(
+              res,
+              await sourceWrite({ ...opts, path: b.path, text: b.text, expectedHash: b.expectedHash })
+            );
+          }
+          if (post && tail[0] === 'restore-source') {
+            const b = await body(req);
+            return json(res, await sourceRestore({ ...opts, path: b.path, expectedHash: b.expectedHash }));
+          }
+        }
+        if (validId(detail)) {
+          if (post && tail.length === 1 && tail[0] === 'models')
+            return json(res, await generation.models(id, detail));
+          if (post && tail.length === 1 && tail[0] === 'generate')
+            return json(res, await generation.submit(id, detail, await body(req)), 202);
+          if (get && tail.length === 1 && tail[0] === 'jobs')
+            return json(res, await generation.jobs(id, detail));
+          if (post && tail.length === 3 && tail[0] === 'jobs') {
+            if (tail[2] === 'cancel') return json(res, await generation.cancel(id, detail, tail[1]));
+            if (tail[2] === 'import') {
+              const b = await body(req);
+              return json(res, await generation.importResult(project, detail, tail[1], b.revision));
+            }
+          }
+        }
+        if (post && validId(detail) && tail.length === 1) {
+          if (tail[0] === 'open') {
+            const opened = await benches.open(id, detail);
+            return json(
+              res,
+              opened.url ? { ...opened, ...(await embeddingPolicy(opened.url, 'http://' + host)) } : opened
+            );
+          }
+          if (tail[0] === 'render-return') {
+            if (exporting) throw fail('另一个导出正在执行。', 429);
+            const b = await body(req);
+            exporting = true;
+            const controller = new AbortController();
+            const aborted = () => {
+              if (!res.writableEnded) controller.abort();
+            };
+            res.once('close', aborted);
+            try {
+              return json(res, await benches.renderReturn(project, detail, b.revision, controller.signal));
+            } finally {
+              exporting = false;
+              res.off('close', aborted);
+            }
+          }
+          if (tail[0] === 'trust') return json(res, await benches.trust(id, detail));
+          if (tail[0] === 'archive') return json(res, await benches.archive(id, detail));
+          if (tail[0] === 'import') return json(res, await benches.importRoom(id, detail), 201);
+          if (tail[0] === 'return' && u.searchParams.has('revision'))
+            return json(
+              res,
+              await benches.returned(
+                req,
+                project,
+                detail,
+                Number(u.searchParams.get('revision')),
+                u.searchParams.get('name')
+              ),
+              201
+            );
+        }
+        throw fail('工作区或操作不存在。', 404);
+      }
       if (action === 'assistant' && detail === 'runs') {
         if (post && !tail.length) return json(res, assistantRuns.start(project, await body(req)), 202);
         if (get && !tail.length) return json(res, { runs: assistantRuns.list(id) });
@@ -258,7 +405,7 @@ export async function startStudio({
         const [jobId, filename] = tail;
         if (
           !validId(jobId) ||
-          !/^[a-z0-9-]+\.(jpg|srt|mp4)$/.test(filename) ||
+          !/^[a-z0-9-]+\.(jpg|srt|mp4|wav)$/.test(filename) ||
           !project.messages.some((m) => m.runId === jobId && m.outputs?.some((o) => o.url === u.pathname))
         )
           throw fail('找不到本工程的输出。', 404);
@@ -373,17 +520,7 @@ export async function startStudio({
             asset.url = '/api/projects/' + id + '/media/' + name;
           }
           const updated = await store.mutate(id, revision, (s) => {
-            if (previous && Number.isFinite(asset.durationFrames)) {
-              const all = [s.project.clips, ...s.undo, ...s.redo];
-              if (
-                all.some((clips) =>
-                  clips.some(
-                    (c) => c.assetId === asset.id && (c.sourceStart || 0) + c.duration > asset.durationFrames
-                  )
-                )
-              )
-                throw fail('新素材短于已有剪辑或撤销记录引用的区间。');
-            }
+            if (previous) assertAssetReplacement(s, asset);
             return {
               ...s.project,
               assets: previous
@@ -399,6 +536,54 @@ export async function startStudio({
       }
       const b = await body(req);
       checkRevision(project, b.revision);
+      if (action === 'analyze-media') {
+        const controller = new AbortController(),
+          abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+        res.once('close', abort);
+        try {
+          return json(
+            res,
+            await inspectMedia({
+              store,
+              project,
+              clipId: b.clipId,
+              at: b.at,
+              kind: b.kind,
+              signal: controller.signal,
+            })
+          );
+        } finally {
+          res.off('close', abort);
+        }
+      }
+      if (action === 'process-media') {
+        if (exporting) throw fail('另一个媒体任务正在运行。', 429);
+        const { processMedia } = await import('./workspace/media-lab.mjs');
+        const controller = new AbortController(),
+          abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+        res.once('close', abort);
+        exporting = true;
+        try {
+          return json(
+            res,
+            await processMedia({
+              store,
+              project,
+              clipId: b.clipId,
+              operation: b.operation,
+              parameters: b.parameters || {},
+              signal: controller.signal,
+            })
+          );
+        } finally {
+          exporting = false;
+          res.off('close', abort);
+        }
+      }
       if (action === 'export' || action === 'open-editroom') {
         const open = action === 'open-editroom';
         if (open && !(await canOpenEditroom())) throw fail('本机未安装 Editroom 简体中文版。', 400);
@@ -408,18 +593,23 @@ export async function startStudio({
           dir = path.join(store.dir(id), 'exports', exportId);
         try {
           await mkdir(dir, { recursive: true, mode: 0o700 });
-          const result = await renderer({
-            project,
-            format: open ? 'editroom' : b.format,
-            directory: dir,
-            assetPath: (a) => store.assetPath(project, a),
-            openfilmBin: path.join(
-              root,
-              'node_modules',
-              '.bin',
-              process.platform === 'win32' ? 'openfilm.cmd' : 'openfilm'
-            ),
-          });
+          if (b.format === 'motionweave' && b.rangeOnly)
+            throw fail('完整工程包保留整条时间轴，请取消仅导出选区。');
+          const result =
+            b.format === 'motionweave' && !open
+              ? await bundleProject({ store, project, directory: dir, benches })
+              : await renderer({
+                  project: b.rangeOnly === true ? rangeProject(project) : project,
+                  format: open ? 'editroom' : b.format,
+                  directory: dir,
+                  assetPath: (a) => store.assetPath(project, a),
+                  openfilmBin: path.join(
+                    root,
+                    'node_modules',
+                    '.bin',
+                    process.platform === 'win32' ? 'openfilm.cmd' : 'openfilm'
+                  ),
+                });
           if (path.dirname(result.file) !== dir || path.basename(result.file) !== result.filename)
             throw Error('导出位置无效。');
           if (open) {
@@ -438,43 +628,69 @@ export async function startStudio({
           exporting = false;
         }
       }
-      const plan = action === 'chat' ? await planChat(project, b.message, b.clipId, provider) : null;
-      const updated = await store.mutate(id, b.revision, (s) => {
-        const p = s.project;
-        if (action === 'chat') {
-          const ops = plan.ops || [];
-          if (ops.length) recordUndo(s);
-          const after = ops.length ? editMany(p, ops) : p;
-          return {
-            ...after,
-            messages: [
-              ...after.messages,
-              { role: 'user', content: b.message },
-              { role: 'assistant', content: plan.reply },
-            ].slice(-200),
-          };
-        }
-        if (action === 'captions') {
-          recordUndo(s);
-          return authorCues(p, b.sourceClipId, b.timeSheet);
-        }
-        if (action === 'edit') {
-          recordUndo(s);
-          return editMany(p, b.ops ?? [b.op]);
-        }
-        if (action === 'skills') {
-          if (detail === 'import-markdown') return importInstruction(p, b.markdown);
-          return detail === 'import' ? installSkill(p, b.definition) : setSkills(p, b.ids);
-        }
-        if (action === 'undo' || action === 'redo') {
-          const from = s[action],
-            to = s[action === 'undo' ? 'redo' : 'undo'];
-          if (!from.length) throw fail(action === 'undo' ? '没有可撤销的编辑。' : '没有可重做的编辑。');
-          to.push(p.clips);
-          return { ...p, clips: from.pop() };
-        }
-        throw fail('未知操作。', 404);
-      });
+      const plan =
+        action === 'chat' ? await planChat(project, b.message, b.clipId, provider, b.playheadFrame) : null;
+      const updated = await store.mutate(
+        id,
+        b.revision,
+        (s) => {
+          const p = s.project;
+          if (action === 'chat') {
+            const ops = plan.ops || [];
+            if (ops.length) recordUndo(s);
+            const after = ops.length ? editMany(p, ops) : p;
+            return {
+              ...after,
+              messages: [
+                ...after.messages,
+                { role: 'user', content: b.message },
+                { role: 'assistant', content: plan.reply },
+              ].slice(-200),
+            };
+          }
+          if (action === 'analysis-markers') {
+            recordUndo(s);
+            return markAnalysis(p, b.points);
+          }
+          if (action === 'board') {
+            recordUndo(s);
+            return editBoard(p, b.op);
+          }
+          if (action === 'markers') {
+            recordUndo(s);
+            return editMarkers(p, b);
+          }
+          if (action === 'range') {
+            recordUndo(s);
+            return changeRange(p, b);
+          }
+          if (action === 'settings') {
+            recordUndo(s);
+            return changeSettings(p, b);
+          }
+          if (action === 'captions') {
+            recordUndo(s);
+            return authorCues(p, b.sourceClipId, b.timeSheet);
+          }
+          if (action === 'edit') {
+            recordUndo(s);
+            return editMany(p, b.ops ?? [b.op]);
+          }
+          if (action === 'skills') {
+            if (detail === 'import-markdown') return importInstruction(p, b.markdown);
+            return detail === 'import' ? installSkill(p, b.definition) : setSkills(p, b.ids);
+          }
+          if (action === 'undo' || action === 'redo') {
+            const from = s[action],
+              to = s[action === 'undo' ? 'redo' : 'undo'];
+            if (!from.length) throw fail(action === 'undo' ? '没有可撤销的编辑。' : '没有可重做的编辑。');
+            to.push(timelineSnapshot(p));
+            return restoreTimeline(p, from.pop());
+          }
+          throw fail('未知操作。', 404);
+        },
+        { history: action === 'undo' || action === 'redo' }
+      );
       json(res, updated);
     } catch (e) {
       if (res.headersSent || res.destroyed) return;
@@ -484,6 +700,7 @@ export async function startStudio({
   });
   server.requestTimeout = 30 * 60 * 1000;
   server.on('close', () => {
+    benches.stop();
     const draining = assistantRuns.stop();
     if (draining) draining.finally(() => lease.close());
     else lease.close();

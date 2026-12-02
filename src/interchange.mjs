@@ -8,6 +8,11 @@ import { Transform } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { newProject, validateInterchangeTimeline } from './domain/index.mjs';
+import { restoreWorkspaces } from './workspace/bundle.mjs';
+import { validateTrackStates } from './domain/tracks.mjs';
+import { restoreBoard } from './domain/board.mjs';
+import { restoreNavigation } from './workspace/navigation.mjs';
+import { canvasSettings } from './workspace/settings.mjs';
 import { receiveAsset } from './media.mjs';
 import { fail } from './store.mjs';
 const run = promisify(execFile);
@@ -37,9 +42,6 @@ export async function restoreArchive(req, store) {
     );
     if (
       parsed.schemaVersion !== 1 ||
-      parsed.fps !== 24 ||
-      parsed.width !== 1280 ||
-      parsed.height !== 720 ||
       !Array.isArray(parsed.assets) ||
       parsed.assets.length > 128 ||
       !Array.isArray(parsed.clips)
@@ -47,7 +49,7 @@ export async function restoreArchive(req, store) {
       throw fail('不支持的工程快照版本、尺寸或过多素材。');
     const id = randomUUID(),
       stage = path.join(temp, 'restored');
-    const project = newProject({ id, name: parsed.name });
+    const project = { ...newProject({ id, name: parsed.name }), ...canvasSettings(parsed) };
     await mkdir(path.join(stage, 'media'), { recursive: true, mode: 0o700 });
     const remap = new Map(),
       files = new Set();
@@ -86,6 +88,51 @@ export async function restoreArchive(req, store) {
         child.kill();
       }
     }
+    for (const a of parsed.assets) {
+      if (!a.recipe) continue;
+      const r = a.recipe;
+      if (
+        r.version !== 1 ||
+        typeof r.operation !== 'string' ||
+        !/^[a-zA-Z]{1,30}$/.test(r.operation) ||
+        !Number.isSafeInteger(r.fps) ||
+        !r.parameters ||
+        typeof r.parameters !== 'object' ||
+        Array.isArray(r.parameters) ||
+        Buffer.byteLength(JSON.stringify(r.parameters)) > 300000 ||
+        !Array.isArray(r.sources) ||
+        r.sources.length < 1 ||
+        r.sources.length > 4
+      )
+        throw fail('素材配方无效。');
+      const sources = r.sources.map((ref) => {
+        if (!remap.has(ref.assetId)) throw fail('素材配方缺少原媒体。');
+        const fields = [
+          'id',
+          'track',
+          'start',
+          'duration',
+          'sourceStart',
+          'volume',
+          'muted',
+          'opacity',
+          'scale',
+          'x',
+          'y',
+        ];
+        return {
+          ...Object.fromEntries(fields.filter((k) => Object.hasOwn(ref, k)).map((k) => [k, ref[k]])),
+          assetId: remap.get(ref.assetId),
+        };
+      });
+      project.assets.find((v) => v.id === remap.get(a.id)).recipe = {
+        version: 1,
+        operation: r.operation,
+        fps: r.fps,
+        parameters: r.parameters,
+        sources,
+      };
+    }
     project.clips = validateInterchangeTimeline(
       project,
       parsed.clips.map((c) => {
@@ -96,6 +143,10 @@ export async function restoreArchive(req, store) {
         return c;
       })
     );
+    Object.assign(project, restoreNavigation(project, parsed));
+    if (parsed.board) project.board = restoreBoard(project, parsed.board, remap);
+    if (parsed.trackStates) project.trackStates = validateTrackStates(parsed.trackStates);
+    await restoreWorkspaces(zip, stage, parsed, project, remap, inflated);
     await store.save(stage, { project, undo: [], redo: [] });
     await rename(stage, store.dir(id));
     return project;

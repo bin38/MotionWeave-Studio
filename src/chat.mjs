@@ -10,7 +10,7 @@ export function providerFromEnv(env = process.env) {
     throw Error('模型地址须使用 HTTPS，本机模型也可使用 HTTP。');
   return { url: url.href, model: env.MOTIONWEAVE_MODEL, key: env.MOTIONWEAVE_MODEL_KEY };
 }
-export async function planChat(project, message, clipId, provider) {
+export async function planChat(project, message, clipId, provider, playheadFrame) {
   if (typeof message !== 'string' || !message.trim() || message.length > 4000)
     throw fail('消息须为 1 至 4000 个字符。');
   if (clipId && !project.clips.some((c) => c.id === clipId)) throw fail('选中的片段不属于这个工程。');
@@ -20,7 +20,7 @@ export async function planChat(project, message, clipId, provider) {
       return { reply: '请先在当前工程启用「' + requested.name + '」。', ops: [] };
     if (!provider) return { reply: '此 Markdown 技能需要对话模型。请配置模型服务后再使用。', ops: [] };
   } else {
-    const local = localChat(project, message.trim(), clipId);
+    const local = localChat(project, message.trim(), clipId, playheadFrame);
     if (!provider || local.handled) return local;
   }
   const skills = skillCatalog(project)
@@ -35,7 +35,7 @@ export async function planChat(project, message, clipId, provider) {
     ...(requested ? { requestedSkill: { name: requested.name, instructions: requested.instructions } } : {}),
   };
   const instructions =
-    '你是中文剪辑师。只提议对当前工程的修改。输出 JSON 对象 {reply,ops}。时间用从零开始的整数帧。可用 move(clipId,start), trim(clipId,start,duration), setText(clipId,text), remove(clipId), addTitle/addMotion(text,start,duration), addAsset(assetId,start,duration), style(clipId,color,fontSize,x,y,pop{from,peak,peakFrame,settleFrame}), runSkill(skillId,clipId)。操作名写入 type。只有当前 skills 列出的技能可用。不调用操作系统或外部工具。询问与解释用空 ops。';
+    '你是中文剪辑师。只提议对当前工程的修改。输出 JSON 对象 {reply,ops}。时间用从零开始的整数帧。可用 split(clipId,at), duplicate(clipId,start?), rippleDelete(clipId), closeGap(clipId), mediaStyle(clipId,volume,muted,opacity,scale,x,y), move(clipId,start), trim(clipId,start,duration), setText(clipId,text), remove(clipId), addTitle/addMotion(text,start,duration), addAsset(assetId,start,duration), style(clipId,color,fontSize,x,y,pop{from,peak,peakFrame,settleFrame}), runSkill(skillId,clipId)。操作名写入 type。只有当前 skills 列出的技能可用。不调用操作系统或外部工具。询问与解释用空 ops。';
   const messages = [
     { role: 'system', content: instructions },
     { role: 'user', content: JSON.stringify(context) },

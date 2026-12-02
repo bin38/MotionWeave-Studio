@@ -5,6 +5,7 @@ import path from 'node:path';
 import { startStudio } from './server.mjs';
 const settings = new URL('../.motionweave/engines.json', import.meta.url);
 const keys = {
+  openmotion: 'MOTIONWEAVE_OPENMOTION_ROOT',
   whisper: 'MOTIONWEAVE_WHISPER_BIN',
   whisperModel: 'MOTIONWEAVE_WHISPER_MODEL',
   hyperframes: 'MOTIONWEAVE_HYPERFRAMES_BIN',

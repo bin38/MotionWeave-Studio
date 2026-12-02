@@ -19,6 +19,7 @@ const actionLabels = {
 const tools = [
   ['查看文件信息', '/探测', '格式、画幅与时长'],
   ['提取参考帧', '/取帧 1', '提取指定秒数的画面'],
+  ['合成本机配音', '/配音 ', '输入需要朗读的文字'],
   ['转写口播', '/转写', '转写所引音视频'],
   ['导出时间轴', '/导出', '生成当前工程的 MP4'],
 ];
@@ -769,6 +770,16 @@ export class AssistantPanel {
         video.preload = 'metadata';
         video.playsInline = true;
         node.append(video);
+      } else if (
+        out.kind === 'audio' ||
+        out.mime?.startsWith('audio/') ||
+        /\.(wav|mp3|m4a)(?:$|\?)/i.test(url)
+      ) {
+        const audio = element('audio', null, 'output-audio');
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.src = url;
+        node.append(audio);
       } else if (
         out.kind === 'image' ||
         out.mime?.startsWith('image/') ||

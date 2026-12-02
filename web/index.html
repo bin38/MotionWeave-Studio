@@ -33,6 +33,7 @@
         ><input class="sr-only" type="file" accept=".zip,application/zip" id="restore-input" tabindex="-1" />
       </div>
       <div class="app-actions">
+        <button type="button" id="board-open" class="quiet" title="打开分镜画布">分镜画布</button>
         <span id="save-status" role="status" class="saved">正在打开</span>
         <button id="undo" type="button" class="quiet" title="撤销最近的编辑 (⌘/Ctrl+Z)" disabled>
           ↶ <span>撤销</span>
@@ -66,6 +67,9 @@
           >
             片段属性
           </button>
+          <button id="tab-native" role="tab" aria-selected="false" aria-controls="native-panel" type="button">
+            原生工程
+          </button>
         </div>
         <section id="assets-panel" role="tabpanel" aria-labelledby="tab-assets" class="pane-body">
           <div class="section-line">
@@ -91,6 +95,22 @@
             <button id="add-motion" type="button"><b aria-hidden="true">✣</b>弹字动效<span>＋</span></button>
           </div>
         </section>
+        <section id="native-panel" role="tabpanel" aria-labelledby="tab-native" class="pane-body" hidden>
+          <div class="section-line">
+            <h2>原生工作区</h2>
+            <button id="wb-refresh" title="刷新原生工程列表" aria-label="刷新原生工程列表" type="button">
+              ↻
+            </button>
+          </div>
+          <label for="wb-engine">从当前时间轴派生</label
+          ><select id="wb-engine"></select>
+          <button id="wb-create" class="solid" type="button">建立可编辑副本</button>
+          <p class="hint" id="wb-engine-state"></p>
+          <button type="button" id="wb-templates">浏览动效模板</button>
+          <div id="wb-list"></div>
+          <p id="wb-feedback" class="hint" role="status"></p>
+          <input id="wb-media" type="file" accept=".mp4,video/mp4" class="sr-only" tabindex="-1" />
+        </section>
         <section
           id="inspector-panel"
           role="tabpanel"
@@ -100,60 +120,165 @@
         >
           <p id="inspector-empty" class="empty-note">选择时间轴上的片段，即可编辑属性。</p>
           <form id="inspector" hidden>
-            <div class="section-line">
-              <h2 id="clip-heading">片段属性</h2>
-              <span id="clip-track"></span>
-            </div>
-            <label id="text-field">文字<textarea id="clip-text" rows="2" maxlength="2000"></textarea></label>
-            <div class="fields">
-              <label>开始帧<input type="number" id="clip-start" min="0" step="1" required /></label>
-              <label>时长（帧）<input type="number" id="clip-duration" min="1" step="1" required /></label>
-            </div>
-            <label>轨道<select id="clip-layer"></select></label>
-            <label id="source-in-field" hidden
-              >源入点（帧）<input type="number" id="source-in" min="0" step="1"
-            /></label>
-            <div id="captions-tools" hidden>
-              <button type="button" id="import-captions">导入逐字字幕时间表</button>
-              <input
-                id="captions-input"
-                type="file"
-                class="sr-only"
-                accept=".json,application/json"
-                tabindex="-1"
-              />
-            </div>
-            <p id="anchor-note" class="hint" hidden></p>
-            <div id="style-fields">
-              <div class="fields">
-                <label>字号（px）<input type="number" id="clip-size" min="6" max="512" step="1" /></label>
-                <label>文字颜色<input type="color" id="clip-color" /></label>
+            <fieldset id="clip-controls">
+              <div class="section-line">
+                <h2 id="clip-heading">片段属性</h2>
+                <span id="clip-track"></span>
               </div>
+              <label id="text-field"
+                >文字<textarea id="clip-text" rows="2" maxlength="2000"></textarea>
+              </label>
               <div class="fields">
-                <label>水平位置（%）<input type="number" id="clip-x" min="0" max="100" step="0.1" /></label>
-                <label>垂直位置（%）<input type="number" id="clip-y" min="0" max="100" step="0.1" /></label>
+                <label>开始帧<input type="number" id="clip-start" min="0" step="1" required /></label>
+                <label>时长（帧）<input type="number" id="clip-duration" min="1" step="1" required /></label>
               </div>
-              <label
-                >入场动效<select id="clip-effect">
-                  <option value="none">无</option>
-                  <option value="pop">弹入</option>
-                </select></label
-              >
-              <div id="pop-fields" hidden>
+              <label>轨道<select id="clip-layer"></select></label>
+              <label id="source-in-field" hidden
+                >源入点（帧）<input type="number" id="source-in" min="0" step="1"
+              /></label>
+              <div id="captions-tools" hidden>
+                <button type="button" id="import-captions">导入逐字字幕时间表</button>
+                <input
+                  id="captions-input"
+                  type="file"
+                  class="sr-only"
+                  accept=".json,application/json"
+                  tabindex="-1"
+                />
+              </div>
+              <p id="anchor-note" class="hint" hidden></p>
+              <div id="style-fields">
+                <div class="fields">
+                  <label>字号（px）<input type="number" id="clip-size" min="6" max="512" step="1" /></label>
+                  <label>文字颜色<input type="color" id="clip-color" /></label>
+                </div>
+                <div class="fields">
+                  <label>水平位置（%）<input type="number" id="clip-x" min="0" max="100" step="0.1" /></label>
+                  <label>垂直位置（%）<input type="number" id="clip-y" min="0" max="100" step="0.1" /></label>
+                </div>
+                <details id="typography-box">
+                  <summary>字体、描边与阴影</summary>
+                  <label
+                    >字体族<input id="font-family" list="studio-fonts" maxlength="80" autocomplete="off"
+                  /></label>
+                  <datalist id="studio-fonts">
+                    <option>PingFang SC</option>
+                    <option>Helvetica</option>
+                    <option>Arial</option>
+                    <option>Georgia</option>
+                    <option>Times New Roman</option>
+                    <option>Noto Sans CJK SC</option>
+                  </datalist>
+                  <div class="fields">
+                    <label
+                      >字重<select id="font-weight">
+                        <option value="700">粗体</option>
+                        <option value="400">常规</option>
+                      </select></label
+                    >
+                    <label
+                      >描边宽度（px）<input id="stroke-width" type="number" min="0" max="30" step=".1"
+                    /></label>
+                    <label>描边颜色<input id="stroke-color" type="color" /></label>
+                    <label
+                      >阴影不透明度（%）<input id="shadow-opacity" type="number" min="0" max="100" step=".1"
+                    /></label>
+                    <label
+                      >阴影模糊（px）<input id="shadow-blur" type="number" min="0" max="80" step=".1"
+                    /></label>
+                    <label
+                      >向下偏移（px）<input id="shadow-offset" type="number" min="0" max="80" step=".1"
+                    /></label>
+                    <label>阴影颜色<input id="shadow-color" type="color" /></label>
+                  </div>
+                </details>
+                <label
+                  >入场动效<select id="clip-effect">
+                    <option value="none">无</option>
+                    <option value="pop">弹入</option>
+                  </select></label
+                >
+                <div id="pop-fields" hidden>
+                  <div class="fields">
+                    <label
+                      >起始比例（%）<input type="number" id="pop-from" min="10" max="400" step="0.1"
+                    /></label>
+                    <label
+                      >峰值（%）<input type="number" id="pop-peak" min="10" max="400" step="0.1"
+                    /></label>
+                  </div>
+                  <div class="fields">
+                    <label>峰值帧<input type="number" id="pop-frame" min="1" step="1" /></label>
+                    <label>回落帧<input type="number" id="pop-settle" min="2" step="1" /></label>
+                  </div>
+                </div>
+              </div>
+              <details id="keyframe-box" hidden>
+                <summary>自定义关键帧 <span id="key-count"></span></summary>
+                <button type="button" id="key-add">在播放头加关键帧</button>
+                <label>已设关键帧<select id="key-select"></select></label>
+                <div class="fields">
+                  <label>水平位置（%）<input id="key-x" type="number" min="0" max="100" step=".1" /></label>
+                  <label>垂直位置（%）<input id="key-y" type="number" min="0" max="100" step=".1" /></label>
+                  <label>缩放（%）<input id="key-scale" type="number" min="10" max="400" step=".1" /></label>
+                  <label
+                    >不透明度（%）<input id="key-opacity" type="number" min="0" max="100" step=".1"
+                  /></label>
+                  <label
+                    >旋转（°）<input id="key-rotation" type="number" min="-3600" max="3600" step=".1"
+                  /></label>
+                  <label
+                    >插值<select id="key-ease">
+                      <option value="smooth">平滑</option>
+                      <option value="linear">线性</option>
+                      <option value="hold">保持</option>
+                    </select></label
+                  >
+                </div>
+                <div class="board-buttons">
+                  <button type="button" id="key-save">保存该关键帧</button
+                  ><button type="button" id="key-remove">删除该帧</button>
+                </div>
+              </details>
+              <fieldset id="link-fields" hidden>
+                <legend>音画链接</legend>
+                <label>对应片段<select id="link-candidate"></select></label>
+                <div class="board-buttons">
+                  <button type="button" id="link-clips">建立链接</button
+                  ><button type="button" id="unlink-clips" hidden>解除链接</button>
+                </div>
+                <label id="linked-toggle-label" class="check-row" hidden
+                  ><input id="link-follow" type="checkbox" />移动时间时联动</label
+                >
+              </fieldset>
+              <button type="button" id="process-open" hidden>媒体处理…</button>
+              <fieldset id="media-visual" hidden>
+                <legend>画面</legend>
                 <div class="fields">
                   <label
-                    >起始比例（%）<input type="number" id="pop-from" min="10" max="400" step="0.1"
+                    >缩放（%）<input id="media-scale" type="number" min="10" max="400" step="0.1"
                   /></label>
-                  <label>峰值（%）<input type="number" id="pop-peak" min="10" max="400" step="0.1" /></label>
+                  <label
+                    >不透明度（%）<input id="media-opacity" type="number" min="0" max="100" step="0.1"
+                  /></label>
+                  <label
+                    >水平位置（%）<input id="media-x" type="number" min="0" max="100" step="0.1"
+                  /></label>
+                  <label
+                    >垂直位置（%）<input id="media-y" type="number" min="0" max="100" step="0.1"
+                  /></label>
                 </div>
+              </fieldset>
+              <fieldset id="media-sound" hidden>
+                <legend>音频</legend>
                 <div class="fields">
-                  <label>峰值帧<input type="number" id="pop-frame" min="1" step="1" /></label>
-                  <label>回落帧<input type="number" id="pop-settle" min="2" step="1" /></label>
+                  <label>音量（%）<input id="media-volume" type="number" min="0" max="200" step="1" /></label>
+                  <label class="check-row"><input id="media-muted" type="checkbox" /> 片段静音</label>
                 </div>
-              </div>
-            </div>
-            <button type="submit" class="solid">应用修改</button>
-            <button id="delete-clip" type="button" class="danger subtle">移除片段</button>
+              </fieldset>
+              <button type="submit" class="solid">应用修改</button>
+              <button id="delete-clip" type="button" class="danger subtle">移除片段</button>
+            </fieldset>
           </form>
         </section>
       </aside>
@@ -161,7 +286,15 @@
       <section class="monitor panel" aria-label="节目预览">
         <div class="panel-heading">
           <h1>预览</h1>
-          <span id="format">—</span>
+          <button
+            type="button"
+            id="format"
+            class="format-button"
+            title="设置画幅与帧率"
+            aria-label="设置画幅与帧率"
+          >
+            —
+          </button>
         </div>
         <div id="viewer" class="viewer">
           <div id="stage"><div id="scene"></div></div>
@@ -186,6 +319,17 @@
         <div class="panel-heading">
           <h2>时间轴</h2>
           <span id="timeline-info"></span>
+          <div id="cut-tools" role="group" aria-label="时间轴剪辑工具">
+            <button type="button" id="cut-split" title="在播放头分割所选片段（S）">分割</button>
+            <button type="button" id="cut-duplicate" title="复制到本轨末尾（⌘/Ctrl+D）">复制</button>
+            <button type="button" id="cut-ripple" title="删除并将本轨后续片段前移（Shift+Delete）">
+              波纹删除
+            </button>
+            <button type="button" id="cut-gap" title="收起所选片段前的本轨空隙（G）">闭合间隙</button>
+          </div>
+          <button id="marks-open" type="button" class="quiet" title="标记与入出点（M / I / O）">
+            标记与范围
+          </button>
           <div class="zoom">
             <button id="zoom-out" type="button" title="缩小时间轴" aria-label="缩小时间轴">−</button
             ><span id="zoom-level">1×</span
@@ -333,6 +477,262 @@
     </main>
 
     <div id="notice" role="alert" hidden></div>
+    <dialog id="track-dialog" aria-labelledby="track-heading">
+      <form id="track-form">
+        <div class="dialog-head">
+          <h2 id="track-heading">轨道设置</h2>
+          <button type="button" data-close="track-dialog" aria-label="关闭轨道设置">×</button>
+        </div>
+        <label class="track-check"><input id="track-locked" type="checkbox" />锁定该轨编辑</label>
+        <label class="track-check"><input id="track-muted" type="checkbox" />静音</label>
+        <label class="track-check"><input id="track-solo" type="checkbox" />独听</label>
+        <label id="track-hidden-label" class="track-check"
+          ><input id="track-hidden" type="checkbox" />隐藏画面</label
+        >
+        <span id="track-status" role="status"></span
+        ><button type="submit" class="primary">应用轨道设置</button>
+      </form>
+    </dialog>
+    <dialog id="marks-dialog" aria-labelledby="marks-heading">
+      <div class="marker-body">
+        <div class="dialog-head">
+          <h2 id="marks-heading">标记与范围</h2>
+          <button type="button" data-close="marks-dialog" aria-label="关闭">×</button>
+        </div>
+        <p id="marks-time"></p>
+        <form id="mark-add-form">
+          <label class="sr-only" for="mark-label">标记名称</label>
+          <input id="mark-label" type="text" maxlength="120" placeholder="标记名称" />
+          <select id="mark-color" aria-label="标记颜色">
+            <option value="yellow">黄</option>
+            <option value="red">红</option>
+            <option value="green">绿</option>
+            <option value="blue">蓝</option>
+            <option value="purple">紫</option>
+            <option value="white">白</option>
+          </select>
+          <button id="mark-submit" type="submit">添加标记</button>
+        </form>
+        <div id="marks-list"></div>
+        <h3>入出点</h3>
+        <p id="marks-range"></p>
+        <div class="range-actions">
+          <button type="button" id="range-in">设入点（I）</button
+          ><button type="button" id="range-out">设出点（O）</button
+          ><button type="button" id="range-clear">清除范围</button>
+        </div>
+        <span role="alert" id="marks-error" hidden></span>
+      </div>
+    </dialog>
+    <dialog id="code-dialog" aria-labelledby="source-heading">
+      <div class="studio-frame-head">
+        <h2 id="source-heading">镜头源码</h2>
+        <span id="source-dirty"></span><button type="button" id="source-close">关闭源码</button>
+      </div>
+      <div class="code-tools">
+        <label>项目文件<select id="source-files"></select></label
+        ><button type="button" id="source-reload">重读文件</button
+        ><button type="button" id="source-restore">恢复上一版本</button
+        ><button type="button" id="source-save" class="primary">保存源码</button>
+      </div>
+      <details id="source-ai">
+        <summary>让助手修改当前文件</summary>
+        <div class="source-ai-controls">
+          <select id="source-assistant" aria-label="源码助手"></select
+          ><input
+            id="source-request"
+            type="text"
+            maxlength="1800"
+            aria-label="源码修改要求"
+            placeholder="例如：让主标题在第 12 帧弹入"
+          /><button type="button" id="source-suggest">生成修改草稿</button
+          ><button type="button" id="source-stop" hidden>停止</button>
+        </div>
+        <small>当前文件和要求会发送给所选模型。建议保留在输入框，保存后生效。</small>
+      </details>
+      <textarea
+        id="source-text"
+        aria-label="镜头源文件文本"
+        wrap="off"
+        spellcheck="false"
+        autocorrect="off"
+        autocapitalize="none"
+      ></textarea>
+      <div id="source-status" role="status"></div>
+    </dialog>
+    <dialog id="board-dialog" aria-labelledby="board-title">
+      <div class="studio-frame-head">
+        <h2 id="board-title">分镜画布</h2>
+        <button id="board-add" type="button">＋ 新卡</button
+        ><button id="board-assemble" class="primary" type="button">按序上轨</button
+        ><button data-close="board-dialog" type="button" aria-label="关闭分镜画布">返回时间轴</button>
+      </div>
+      <div class="board-columns">
+        <div id="board-scroll"><div id="board-surface" aria-label="可拖动分镜卡片"></div></div>
+        <form id="board-form">
+          <h3 id="card-heading">新的分镜卡</h3>
+          <label>镜头标题<input required maxlength="100" id="card-title" /></label>
+          <label>镜头简报<textarea id="card-note" maxlength="4000" rows="4"></textarea></label>
+          <label>画面素材<select id="card-asset"></select></label>
+          <label id="card-source-label"
+            >源入点（帧）<input type="number" id="card-source" min="0" step="1" value="0"
+          /></label>
+          <label>时长（帧）<input required type="number" id="card-frames" min="1" step="1" /></label>
+          <div class="board-buttons">
+            <button id="card-save" class="primary" type="submit">保存卡片</button
+            ><button id="card-delete" type="button">移除</button>
+          </div>
+          <div class="board-buttons">
+            <button id="card-before" type="button">顺序提前</button
+            ><button id="card-after" type="button">顺序推后</button>
+          </div>
+          <div class="board-buttons">
+            <button id="board-undo" type="button">撤销</button
+            ><button id="board-redo" type="button">重做</button>
+          </div>
+          <p id="board-status" role="status"></p>
+        </form>
+      </div>
+    </dialog>
+    <dialog id="process-dialog" aria-labelledby="process-title">
+      <form id="process-form">
+        <div class="dialog-head">
+          <h2 id="process-title">媒体处理</h2>
+          <button data-close="process-dialog" type="button" aria-label="关闭媒体处理">×</button>
+        </div>
+        <small id="process-source"></small>
+        <label>处理操作<select id="process-operation"></select></label>
+        <div id="process-region" hidden>
+          <div id="process-media-frame" aria-label="拖动以指定源画面处理区域"><i id="process-box"></i></div>
+          <small>在源画面拖出处理区域，也可输入位置与尺寸。</small>
+        </div>
+        <canvas id="ramp-plot" width="400" height="80" hidden aria-label="起点至终点的速度曲线"></canvas>
+        <div id="process-fields"></div>
+        <p id="process-detail" class="hint"></p>
+        <details id="analysis-tools">
+          <summary>示波器与剪点分析</summary>
+          <div class="analysis-actions">
+            <button type="button" id="analyze-scopes">当前帧示波器</button>
+            <button type="button" id="analyze-scenes">检测镜头切换</button>
+            <button type="button" id="analyze-silence">检测静音</button>
+          </div>
+          <p id="analysis-summary" role="status"></p>
+          <div id="analysis-images"></div>
+          <div id="analysis-points"></div>
+          <button type="button" id="analysis-mark" hidden>把分析点添加为标记</button>
+        </details>
+        <p id="process-status" role="status"></p>
+        <button id="process-apply" class="primary" type="submit">执行处理</button>
+      </form>
+    </dialog>
+    <dialog id="studio-dialog" aria-labelledby="studio-name">
+      <div class="studio-frame-head">
+        <h2 id="studio-name">原生编辑器</h2>
+        <button type="button" id="studio-generate" hidden>生成素材</button
+        ><a id="studio-window" target="_blank" rel="noopener noreferrer">独立窗口 ↗</a
+        ><button data-close="studio-dialog" type="button" aria-label="返回统一工作台">返回工作台</button>
+      </div>
+      <p role="status" id="studio-frame-state" hidden></p>
+      <div id="studio-frame-host"></div>
+    </dialog>
+    <dialog id="generation-dialog" aria-labelledby="generation-heading">
+      <form id="generation-form">
+        <div class="dialog-head">
+          <h2 id="generation-heading">生成素材</h2>
+          <button type="button" data-close="generation-dialog" aria-label="关闭生成面板">×</button>
+        </div>
+        <small id="generation-source"></small>
+        <div class="fields">
+          <label
+            >类型<select id="generation-mode">
+              <option value="text-to-image">图片</option>
+              <option value="text-to-video">视频</option>
+              <option value="text-to-audio">音乐与声音</option>
+              <option value="text-to-speech">语音配音</option>
+            </select></label
+          >
+          <label>供应商与模型<select id="generation-model"></select></label>
+        </div>
+        <label for="generation-prompt">生成要求 / 配音文本</label
+        ><textarea id="generation-prompt" rows="3" maxlength="4000" required></textarea>
+        <span class="hint">提交后使用此 OpenMotion 工作区配置的模型服务和额度。</span>
+        <div class="generation-actions">
+          <button class="primary" type="submit" id="generation-submit" disabled>提交生成</button
+          ><button type="button" id="generation-refresh">刷新模型与任务</button>
+        </div>
+        <div id="generation-status" role="status"></div>
+        <div id="generation-jobs"></div>
+      </form>
+    </dialog>
+    <dialog id="template-dialog" aria-labelledby="template-title">
+      <div class="template-body">
+        <div class="dialog-head">
+          <h2 id="template-title">动效模板库</h2>
+          <button type="button" data-close="template-dialog" aria-label="关闭">×</button>
+        </div>
+        <label class="sr-only" for="template-query">搜索模板和参考</label>
+        <div class="template-filters">
+          <input
+            id="template-query"
+            type="search"
+            placeholder="搜索模板和参考"
+            autocomplete="off"
+            maxlength="200"
+          /><select id="template-category" aria-label="筛选目录类别">
+            <option value="">全部类型</option>
+            <option value="editable">可编辑模板</option>
+            <option value="reference">作品参考</option>
+            <option value="registry">注册表组件</option>
+          </select>
+        </div>
+        <p id="template-status" role="status"></p>
+        <div id="template-items"></div>
+        <div id="template-pages">
+          <button id="template-prev" type="button">上一页</button
+          ><button id="template-next" type="button">下一页</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="settings-dialog">
+      <form id="settings-form">
+        <div class="dialog-head">
+          <h2>画布与帧率</h2>
+          <button type="button" data-close="settings-dialog" aria-label="关闭">×</button>
+        </div>
+        <label
+          >常用画幅<select id="size-preset">
+            <option value="1280x720">横屏 · 1280 × 720</option>
+            <option value="1920x1080">横屏 · 1920 × 1080</option>
+            <option value="720x1280">竖屏 · 720 × 1280</option>
+            <option value="1080x1920">竖屏 · 1080 × 1920</option>
+            <option value="1080x1080">方形 · 1080 × 1080</option>
+            <option value="3840x2160">4K · 3840 × 2160</option>
+            <option value="">自定义</option>
+          </select></label
+        >
+        <div class="fields">
+          <label
+            >宽度（px）<input type="number" id="canvas-width" min="64" max="4096" step="2" required
+          /></label>
+          <label
+            >高度（px）<input type="number" id="canvas-height" min="64" max="4096" step="2" required
+          /></label>
+        </div>
+        <label
+          >帧率<select id="project-fps">
+            <option>24</option>
+            <option>25</option>
+            <option>30</option>
+            <option>48</option>
+            <option>50</option>
+            <option>60</option>
+          </select></label
+        >
+        <p id="fps-note" hidden>帧率变更会把剪点按秒换算到新帧格。时长不足一帧或发生冲突时会保留原设置。</p>
+        <span id="settings-error" role="alert" hidden></span
+        ><button type="submit" class="primary">应用工程设置</button>
+      </form>
+    </dialog>
     <dialog id="note-dialog">
       <form id="note-form">
         <div class="dialog-head">
@@ -371,19 +771,48 @@
         </div>
         <label
           >输出格式<select id="export-format">
-            <option value="mp4">MP4 视频 · OpenFilm</option>
-            <option id="native-render-option" value="mp4-native" disabled>
-              MP4 视频 · Mac 原生（需要在 macOS 本地构建）
-            </option>
-            <option id="hyperframes-option" value="mp4-hyperframes" disabled>
-              MP4 视频 · HyperFrames（未配置）
-            </option>
-            <option value="openfilm">OpenFilm 工程</option>
-            <option value="openmotion">OpenMotion / HyperFrames 工程</option>
-            <option value="editroom">Editroom 工程</option>
+            <optgroup label="渲染">
+              <option value="mp4">MP4 视频 · OpenFilm</option>
+              <option id="native-render-option" value="mp4-native" disabled>
+                MP4 视频 · Mac 原生（需要在 macOS 本地构建）
+              </option>
+              <option id="hyperframes-option" value="mp4-hyperframes" disabled>
+                MP4 视频 · HyperFrames（未配置）
+              </option>
+            </optgroup>
+            <optgroup label="可编辑工程">
+              <option value="motionweave">MotionWeave 完整工程包（含原生工作区源码）</option>
+              <option value="openfilm">OpenFilm 工程</option>
+              <option value="openmotion">OpenMotion / HyperFrames 工程</option>
+              <option value="editroom">Editroom 工程</option>
+              <option value="jianying">剪映草稿 ZIP</option>
+              <option value="capcut">CapCut 草稿 ZIP</option>
+              <option value="fcpxml">Final Cut Pro / DaVinci Resolve · FCPXML</option>
+              <option value="premiere-xml">Premiere Pro · XML</option>
+            </optgroup>
+            <optgroup label="视频与图像交付包">
+              <option value="prores4444">ProRes 4444</option>
+              <option value="hevc">HEVC</option>
+              <option value="gif">GIF 动图</option>
+              <option value="poster">封面图</option>
+              <option value="stills">静帧图集</option>
+              <option value="slides-pdf">PDF 幻灯片</option>
+              <option value="slides-pptx">PowerPoint 幻灯片</option>
+            </optgroup>
+            <optgroup label="音频与口播字幕包">
+              <option value="wav">WAV</option>
+              <option value="mp3">MP3</option>
+              <option value="m4a">M4A</option>
+              <option value="srt">SRT 字幕</option>
+              <option value="vtt">WebVTT 字幕</option>
+            </optgroup>
           </select></label
         >
         <p id="export-summary"></p>
+        <label class="check-row export-bound"
+          ><input type="checkbox" id="export-range" />仅导出入出点范围</label
+        >
+        <p id="export-caption-note" class="hint" hidden>字幕包使用绑定口播的 V2 整行字幕及其实际时码。</p>
         <button id="open-editroom" type="button" hidden>在本机 Editroom 中打开 ↗</button>
         <div id="export-result" aria-live="polite"></div>
         <button id="export-submit" class="primary" type="submit">开始导出</button>

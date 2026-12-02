@@ -290,13 +290,13 @@ function ffInput(ext) {
 // A real file descriptor on stdin remains seekable, including for MP4 with a
 // trailing moov atom. Input demuxers receive neither a filesystem URL nor a
 // protocol permitting additional paths, playlists or network resources.
-async function readMedia(cmd, args, file, signal, timeout = 20000) {
+async function readMedia(cmd, args, file, signal, timeout = 20000, captureDiagnostics = false) {
   signal?.throwIfAborted();
   const source = await open(file, 'r');
   let child;
   try {
     child = spawn(cmd, args, {
-      stdio: [source.fd, 'pipe', 'ignore'],
+      stdio: [source.fd, 'pipe', captureDiagnostics ? 'pipe' : 'ignore'],
       env: processEnv(),
       timeout,
       killSignal: 'SIGKILL',
@@ -305,6 +305,16 @@ async function readMedia(cmd, args, file, signal, timeout = 20000) {
     });
     const done = once(child, 'close');
     done.catch(() => {});
+    const diagnostic = [];
+    let diagnosticSize = 0,
+      tooLarge = false;
+    child.stderr?.on('data', (chunk) => {
+      diagnosticSize += chunk.length;
+      if (diagnosticSize > 2 * mib) {
+        tooLarge = true;
+        child.kill('SIGKILL');
+      } else diagnostic.push(chunk);
+    });
     const output = [];
     let size = 0;
     for await (const chunk of child.stdout) {
@@ -313,8 +323,12 @@ async function readMedia(cmd, args, file, signal, timeout = 20000) {
       output.push(chunk);
     }
     const [code] = await done;
+    if (tooLarge) throw fail('分析日志过多，请缩短素材区间。', 413);
     if (code !== 0) throw fail('无法解码此媒体，请检查格式、文件内容及 FFmpeg 的 fd 协议支持。', 415);
-    return { stdout: Buffer.concat(output).toString('utf8') };
+    return {
+      stdout: Buffer.concat(output).toString('utf8'),
+      stderr: Buffer.concat(diagnostic).toString('utf8'),
+    };
   } catch (error) {
     signal?.throwIfAborted();
     if (error.code === 'ENOENT') throw fail('本机缺少 ' + cmd + '，请安装 FFmpeg。', 503);
@@ -327,7 +341,14 @@ async function readMedia(cmd, args, file, signal, timeout = 20000) {
 
 // beforeInput / afterInput are argument arrays supplied by the studio's fixed
 // media operations, never raw command-line switches from a chat request.
-export async function runReferenceFfmpeg({ file, beforeInput = [], afterInput, signal, timeout = 30000 }) {
+export async function runReferenceFfmpeg({
+  file,
+  beforeInput = [],
+  afterInput,
+  signal,
+  timeout = 30000,
+  captureDiagnostics = false,
+}) {
   const ext = path.extname(file).slice(1).toLowerCase();
   return withParser(signal, () =>
     readMedia(
@@ -348,7 +369,8 @@ export async function runReferenceFfmpeg({ file, beforeInput = [], afterInput, s
       ],
       file,
       signal,
-      Math.min(120000, timeout)
+      Math.min(120000, timeout),
+      captureDiagnostics
     )
   );
 }

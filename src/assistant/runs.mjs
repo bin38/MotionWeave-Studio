@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm } from 'node:fs/promises';
-import { applyEdit, localChat } from '../domain/index.mjs';
+import { mkdir, readFile, rm, copyFile } from 'node:fs/promises';
+import { applyStudioEdit as applyEdit } from '../workspace/operations.mjs';
+import { localChat } from '../domain/index.mjs';
 import { authorCues } from '../domain/captions.mjs';
 import { fail, recordUndo, validId } from '../store.mjs';
 import {
@@ -11,6 +12,7 @@ import {
   materializeAttachment,
   attachmentLimit,
 } from './attachments.mjs';
+import { synthesize } from './speech.mjs';
 import { agentPlan } from './planner.mjs';
 import { extractFrame, transcribe, subtitleOps, localToolPlan } from './tools.mjs';
 
@@ -18,6 +20,11 @@ const running = new Set(['queued', 'running']);
 const kinds = new Set(['local', 'model', 'codex', 'claude']);
 const media = new Set(['image', 'video', 'audio']);
 const labels = {
+  split: '分割片段',
+  duplicate: '复制片段',
+  rippleDelete: '波纹删除',
+  closeGap: '清除间隙',
+  mediaStyle: '调整媒体属性',
   move: '移动片段',
   trim: '裁剪片段',
   addAsset: '添加媒体',
@@ -172,6 +179,10 @@ export class AssistantRuns {
     };
     const dir = path.join(this.store.dir(original.id), 'assistant-output', job.id);
     const urlBase = '/api/projects/' + original.id + '/assistant/files/' + job.id + '/';
+    const speechCache = new Map(),
+      generatedSources = new Map(),
+      processedFiles = new Map(),
+      newMediaFiles = [];
     let saved = false;
     const outputs = [],
       actions = [],
@@ -280,7 +291,7 @@ export class AssistantRuns {
         b.assistant === 'local' || b.message.startsWith('/') ? localToolPlan(b.message, ref.items) : null;
       let plan = direct;
       if (!plan && b.assistant === 'local') {
-        plan = localChat(original, b.message, b.clipId);
+        plan = localChat(original, b.message, b.clipId, b.playheadFrame);
         if (!plan.handled && ref.items.length)
           plan = {
             reply:
@@ -341,6 +352,88 @@ export class AssistantRuns {
           signal.throwIfAborted();
           if (!op || typeof op !== 'object') throw fail('编辑计划中包含无效操作。');
           if (isObservation(op)) continue;
+          if (op.type === 'processMedia') {
+            const clipId = op.clipId || b.clipId;
+            if (!clipId || !working.clips.some((c) => c.id === clipId))
+              throw fail('请选择要处理的本工程媒体片段。');
+            if (processedFiles.size >= 4) throw fail('单轮可处理最多四段素材。');
+            const { processMedia } = await import('../workspace/media-lab.mjs');
+            const stage = path.join(dir, 'processing');
+            await mkdir(path.join(stage, 'media'), { recursive: true, mode: 0o700 });
+            const mediaPath = async (a) =>
+              generatedSources.get(a.id) ||
+              (bindings.has(a.id)
+                ? (await openAttachment({ store: this.store, project: original, id: a.id })).file
+                : this.store.assetPath(original, a));
+            const paths = new Map();
+            for (const a of working.assets) paths.set(a.id, await mediaPath(a));
+            const transient = {
+              root: stage,
+              dir: () => stage,
+              assetPath: (_, a) => paths.get(a.id),
+              mutate: async (id, rev, apply) => apply({ project: working, undo: [], redo: [] }),
+            };
+            event('正在本机生成处理副本：' + op.operation);
+            const prior = working;
+            working = await processMedia({
+              store: transient,
+              project: working,
+              clipId,
+              operation: op.operation,
+              parameters: op.parameters || {},
+              signal,
+            });
+            for (const asset of working.assets.filter((a) => !prior.assets.some((old) => old.id === a.id))) {
+              const file = path.join(stage, 'media', path.basename(asset.url));
+              generatedSources.set(asset.id, file);
+              processedFiles.set(asset.id, file);
+            }
+            edits.push({ type: op.type, label: '处理媒体：' + op.operation, clipId });
+            continue;
+          }
+          if (op.type === 'synthesizeSpeech') {
+            if (!b.message.match(/配音|朗读|旁白|voice.?over|narrat|speech/i))
+              throw fail('请明确提出需要配音的内容。');
+            const key = JSON.stringify([op.text, op.voice || null, op.rate || 180]);
+            if (!speechCache.has(key)) {
+              if (speechCache.size >= 2) throw fail('一轮最多生成两条配音。');
+              event('正在调用本地语音合成器');
+              const stem = 'narration-' + (speechCache.size + 1);
+              const spoken = await synthesize({
+                text: op.text,
+                voice: op.voice,
+                rate: op.rate,
+                directory: dir,
+                stem,
+                signal,
+              });
+              const id = randomUUID(),
+                asset = {
+                  id,
+                  kind: 'audio',
+                  name: '本机旁白-' + (speechCache.size + 1) + '.wav',
+                  url: '/api/projects/' + original.id + '/media/' + id + '.wav',
+                  durationSeconds: spoken.duration,
+                  durationFrames: Math.max(1, Math.round(spoken.duration * working.fps)),
+                };
+              speechCache.set(key, { asset, file: spoken.file, stem });
+            }
+            const { asset, file, stem } = speechCache.get(key);
+            if (!working.assets.some((a) => a.id === asset.id)) working.assets.push(asset);
+            generatedSources.set(asset.id, file);
+            working = applyEdit(working, {
+              type: 'addAsset',
+              assetId: asset.id,
+              track: op.track || 'A1',
+              ...(op.start !== undefined ? { start: op.start } : {}),
+            });
+            edits.push({
+              type: 'synthesizeSpeech',
+              label: '生成配音并添加到音轨',
+              clipId: working.clips.at(-1).id,
+            });
+            continue;
+          }
           if (op.type === 'renderVideo') {
             if (renderFormat || !['mp4', 'mp4-native', 'mp4-hyperframes'].includes(op.format))
               throw fail('请选择一个有效的导出引擎。');
@@ -367,7 +460,10 @@ export class AssistantRuns {
             edits.push({ type: op.type, label: '按真实时间码导入字幕' });
             continue;
           }
-          if (op.type === 'addAsset' && !working.assets.some((a) => a.id === op.assetId)) {
+          if (
+            (op.type === 'addAsset' || (op.type === 'boardCard' && op.assetId)) &&
+            !working.assets.some((a) => a.id === op.assetId)
+          ) {
             const item = (original.attachments || []).find(
               (a) => a.id === op.assetId && b.attachmentIds.includes(a.id)
             );
@@ -420,7 +516,9 @@ export class AssistantRuns {
       if (renderFormat) {
         event('正在调用 ' + renderFormat + ' 渲染器导出当前剪辑');
         const r = await this.render(working, renderFormat, dir, signal, async (asset) =>
-          bindings.has(asset.id)
+          generatedSources.has(asset.id)
+            ? generatedSources.get(asset.id)
+            : bindings.has(asset.id)
             ? (
                 await openAttachment({ store: this.store, project: original, id: asset.id })
               ).file
@@ -434,6 +532,21 @@ export class AssistantRuns {
         signal.throwIfAborted();
         job.committing = true;
         if (changed) recordUndo(s);
+        for (const [id, file] of processedFiles) {
+          const asset = working.assets.find((a) => a.id === id);
+          if (!asset) continue;
+          const target = path.join(this.store.dir(original.id), 'media', path.basename(asset.url));
+          await copyFile(file, target);
+          newMediaFiles.push(target);
+        }
+        for (const { asset, file, stem } of speechCache.values()) {
+          if (!working.assets.some((a) => a.id === asset.id)) continue;
+          if (working.assets.length > 128) throw fail('素材库已满。');
+          const target = path.join(this.store.dir(original.id), 'media', asset.id + '.wav');
+          await copyFile(file, target);
+          newMediaFiles.push(target);
+          addOutput(stem + '.wav', '试听本机旁白', 'audio');
+        }
         for (const id of bindings) {
           const { asset } = await materializeAttachment({ store: this.store, project: s.project, id });
           working.assets = working.assets.map((a) => (a.id === id ? asset : a));
@@ -470,6 +583,8 @@ export class AssistantRuns {
       saved = true;
       event(changed ? '时间轴已更新，可撤销本轮编辑' : '处理完成');
     } finally {
+      await rm(path.join(dir, 'processing'), { recursive: true, force: true });
+      if (!saved) await Promise.all(newMediaFiles.map((file) => rm(file, { force: true })));
       if (!saved || !outputs.length) await rm(dir, { recursive: true, force: true });
     }
   }
