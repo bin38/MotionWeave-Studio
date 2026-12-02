@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, open, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fail, recordUndo } from '../store.mjs';
 import { assertUnlocked, trackEffects } from '../domain/tracks.mjs';
@@ -391,7 +391,7 @@ async function processSimple({ source, asset, clip, info, fps, dir, op, p, signa
           'asetpts=PTS-STARTPTS',
           ...af,
           'aresample=48000',
-          'apad',
+          'apad=whole_dur=' + seconds(frames, fps),
           'atrim=duration=' + seconds(frames, fps),
         ].join(','),
         ...(kind === 'audio' ? ['-c:a', 'pcm_s24le', '-ar', '48000'] : audioCodec)
@@ -402,6 +402,22 @@ async function processSimple({ source, asset, clip, info, fps, dir, op, p, signa
   const file = outputFile(dir, kind);
   await command('ffmpeg', [...args, '-y', file], { dir, files: [source], signal });
   return { file, frames, kind };
+}
+
+// Reverse complete interleaved PCM samples or packed pictures. A short audio
+// tail is silence; a missing trailing source picture holds its last good frame.
+async function reverseUnits(file, unit, needed, holdLast) {
+  const raw = await readFile(file);
+  const available = Math.min(needed, Math.floor(raw.length / unit));
+  if (holdLast && !available) throw fail('倒放区间没有可解码视频帧。');
+  const reversed = Buffer.alloc(needed * unit);
+  for (let i = 0; i < needed; i++) {
+    const take = needed - i - 1;
+    if (take >= available && !holdLast) continue;
+    const start = Math.min(take, available - 1) * unit;
+    raw.copy(reversed, i * unit, start, start + unit);
+  }
+  await writeFile(file, reversed);
 }
 
 async function reverseMedia({ source, asset, clip, info, fps, dir, signal }) {
@@ -415,36 +431,83 @@ async function reverseMedia({ source, asset, clip, info, fps, dir, signal }) {
     remaining -= frames;
     const name = 'part-' + String(list.length).padStart(6, '0') + '.mkv',
       d = seconds(frames, fps);
-    const args = [...baseArgs, ...inputArgs(source, 3, ((clip.sourceStart ?? 0) + remaining) / fps)];
-    if (video)
-      args.push(
-        '-map',
-        '0:v:0',
-        '-vf',
-        'fps=' +
-          fps +
-          ',tpad=stop_mode=clone:stop_duration=1,trim=end_frame=' +
-          frames +
-          ',reverse,setpts=N/' +
-          fps +
-          '/TB',
-        '-c:v',
-        'ffv1',
-        '-threads',
-        '2'
+    const seek = ((clip.sourceStart ?? 0) + remaining) / fps;
+    const encode = [...baseArgs];
+    let streamIndex = 0;
+    const maps = [];
+    // Reverse buffers until EOF. Decode audio and video independently: a
+    // single demux/filter graph can wait for its other, still-buffered stream.
+    // Explicit frame/sample counts bound each intermediate at both ends.
+    if (video) {
+      const width = 2 * Math.ceil((Math.abs(info.rotation) % 180 === 90 ? info.height : info.width) / 2);
+      const height = 2 * Math.ceil((Math.abs(info.rotation) % 180 === 90 ? info.width : info.height) / 2);
+      const frameBytes = (width * height * 3) / 2;
+      await command(
+        'ffmpeg',
+        [
+          ...baseArgs,
+          ...inputArgs(source, 3, seek),
+          '-map',
+          '0:v:0',
+          '-an',
+          '-vf',
+          `fps=${fps},pad=${width}:${height},format=yuv420p`,
+          '-frames:v',
+          String(frames),
+          '-f',
+          'rawvideo',
+          '-y',
+          'frames.yuv',
+        ],
+        { dir, files: [source], signal }
       );
-    else args.push('-vn');
-    if (info.hasAudio)
-      args.push(
-        '-map',
-        '0:a:0',
-        '-af',
-        'aresample=48000,apad,atrim=duration=' + d + ',areverse,asetpts=N/SR/TB',
-        '-c:a',
-        'pcm_s24le'
+      await reverseUnits(path.join(dir, 'frames.yuv'), frameBytes, frames, true);
+      encode.push(
+        '-f',
+        'rawvideo',
+        '-pixel_format',
+        'yuv420p',
+        '-video_size',
+        width + 'x' + height,
+        '-framerate',
+        String(fps),
+        '-i',
+        'frames.yuv'
       );
-    else args.push('-an');
-    await command('ffmpeg', [...args, '-t', d, '-y', path.join(dir, name)], { dir, files: [source], signal });
+      maps.push('-map', String(streamIndex++) + ':v:0', '-c:v', 'ffv1', '-threads', '2');
+    }
+    if (info.hasAudio) {
+      const channels = number(info.audioChannels, 1, 8, '声道数', true);
+      const samples =
+        Math.round(((remaining + frames) * 48000) / fps) - Math.round((remaining * 48000) / fps);
+      await command(
+        'ffmpeg',
+        [
+          ...baseArgs,
+          ...inputArgs(source, 3, seek),
+          '-map',
+          '0:a:0',
+          '-vn',
+          '-ar',
+          '48000',
+          '-ac',
+          String(channels),
+          '-t',
+          String(samples / 48000),
+          '-c:a',
+          'pcm_s24le',
+          '-f',
+          's24le',
+          '-y',
+          'samples.pcm',
+        ],
+        { dir, files: [source], signal }
+      );
+      await reverseUnits(path.join(dir, 'samples.pcm'), channels * 3, samples, false);
+      encode.push('-f', 's24le', '-ar', '48000', '-ac', String(channels), '-i', 'samples.pcm');
+      maps.push('-map', String(streamIndex++) + ':a:0', '-c:a', 'pcm_s24le');
+    }
+    await command('ffmpeg', [...encode, ...maps, '-t', d, '-y', path.join(dir, name)], { dir, signal });
     list.push("file '" + name + "'");
     remaining = Math.max(0, remaining);
   }

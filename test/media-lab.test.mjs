@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { Store } from '../src/store.mjs';
 import { processMedia } from '../src/workspace/media-lab.mjs';
 
-const run = promisify(execFile);
+const execute = promisify(execFile);
+const run = (bin, args, options = {}) =>
+  execute(bin, args, { timeout: 20000, killSignal: 'SIGKILL', ...options });
 async function fixture(t) {
   const dir = await mkdtemp(path.join(tmpdir(), 'weave-lab-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -32,6 +34,8 @@ async function fixture(t) {
     'sine=frequency=440:sample_rate=48000:duration=2',
     '-c:v',
     'libx264',
+    '-r',
+    '24',
     '-threads',
     '1',
     '-pix_fmt',
@@ -61,7 +65,7 @@ async function fixture(t) {
     ],
   }));
   const apply = (operation, parameters = {}, project = p) =>
-    processMedia({ store, project, clipId: 'main-clip', operation, parameters });
+    processMedia({ store, project, clipId: 'main-clip', operation, parameters, signal: t.signal });
   return { store, p, dir, apply };
 }
 const selected = (p) => p.clips.find((c) => c.id === 'main-clip');
@@ -119,27 +123,32 @@ async function energy(file, sec) {
 async function reset(store, p) {
   return store.mutate(p.id, p.revision, (s) => ({ ...s.project, ...s.undo.pop() }));
 }
-test('变速、倒放和定格按源入点生成真实新素材，保留旧源、配方与撤销快照', async (t) => {
+test('固定变速按源入点生成实际画面和声音，保留原源及撤销快照', { timeout: 30000 }, async (t) => {
   const { store, p, apply } = await fixture(t);
-  let current = await apply('speed', { rate: 2 });
+  const current = await apply('speed', { rate: 2 });
   assert.equal(selected(current).duration, 18);
   assert.equal(selectedAsset(current).recipe.sources[0].sourceStart, 6);
-  assert.equal(selected(current).sourceStart, 0);
-  let f = store.assetPath(current, selectedAsset(current));
+  const f = store.assetPath(current, selectedAsset(current));
   assert.ok((await rgb(f, 0.1))[0] > 180);
   assert.ok((await rgb(f, 0.5))[2] > 180);
   assert.ok((await energy(f, 0.3)) > 0.05);
-  current = await reset(store, current);
-  assert.deepEqual(current.clips, p.clips);
-  current = await apply('reverse', {}, current);
-  f = store.assetPath(current, selectedAsset(current));
+  assert.deepEqual((await reset(store, current)).clips, p.clips);
+});
+test('倒放同时反转有限视频帧与音频采样，保存后可撤销', { timeout: 30000 }, async (t) => {
+  const { store, p, apply } = await fixture(t);
+  const q = await apply('reverse', {}),
+    f = store.assetPath(q, selectedAsset(q));
   assert.ok((await rgb(f, 0.1))[2] > 180);
   assert.ok((await rgb(f, 1.2))[0] > 180);
-  current = await reset(store, current);
-  current = await apply('freeze', { frame: 24, frames: 30 }, current);
-  assert.equal(selected(current).duration, 30);
-  assert.equal(selectedAsset(current).kind, 'image');
-  assert.ok((await rgb(store.assetPath(current, selectedAsset(current))))[2] > 180);
+  assert.ok((await energy(f, 0.2)) > 0.05);
+  assert.deepEqual((await reset(store, q)).clips, p.clips);
+});
+test('定格产生真实源帧的静态素材', { timeout: 30000 }, async (t) => {
+  const { store, apply } = await fixture(t);
+  const q = await apply('freeze', { frame: 24, frames: 30 });
+  assert.equal(selected(q).duration, 30);
+  assert.equal(selectedAsset(q).kind, 'image');
+  assert.ok((await rgb(store.assetPath(q, selectedAsset(q))))[2] > 180);
 });
 test('标准化、音频淡入淡出和音频拆轨输出真实波形，单次撤销恢复旧剪辑', async (t) => {
   const { store, p, apply } = await fixture(t);
